@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Django
+db.sqlite3
+db_user_credentials.txt
+.env
+.env.*
+!.env.example
+
+# Frontend
+node_modules/
+dist/
+dist-ssr/
+
+# Editors and OS files
+.vscode/
+.idea/
+.DS_Store
+
+# Local workspace tooling
+_patch.py
+

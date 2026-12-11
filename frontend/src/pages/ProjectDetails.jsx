@@ -1,0 +1,630 @@
+import { useEffect, useState } from 'react';
+import { Calendar, CalendarCheck2, Clock, Building2, Mail, Phone, ListTodo, Loader2, ChevronRight, FolderPlus, Upload, Link2, Trash2, FileText } from 'lucide-react';
+import { useApp, ProgressBar } from '../ui';
+import { canEditProject, canManageProjectDept, canCreateProject, canChangeProjectDueDate } from '../access';
+import { getRequest, patchRequest, deleteRequest, uploadRequest, mediaUrl } from '../api';
+
+// Project status choices — mirrors projects_project.status (Project.Status).
+const STATUS_STYLES = {
+  'Initiation': { cls: 'bg-slate-100 text-slate-700 border-slate-200', dot: 'bg-slate-400' },
+  'Budgeted': { cls: 'bg-sky-50 text-sky-700 border-sky-200', dot: 'bg-sky-500' },
+  'Active Development': { cls: 'bg-blue-50 text-blue-700 border-blue-200', dot: 'bg-blue-500' },
+  'Testing & QA': { cls: 'bg-amber-50 text-amber-700 border-amber-200', dot: 'bg-amber-500' },
+  'Deployed & Monitoring': { cls: 'bg-emerald-50 text-emerald-700 border-emerald-200', dot: 'bg-emerald-500' },
+  'Closed': { cls: 'bg-slate-100 text-slate-700 border-slate-200', dot: 'bg-slate-500' },
+};
+
+const TASK_PILL = {
+  'To Do': 'bg-slate-100 text-slate-700 border-slate-200',
+  'In Progress': 'bg-blue-50 text-blue-700 border-blue-200',
+  'In Review': 'bg-amber-50 text-amber-700 border-amber-200',
+  Completed: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  Blocked: 'bg-rose-50 text-rose-700 border-rose-200',
+};
+
+const TEAM_TONES = ['#37353E', '#715A5A', '#44444E', 'rgba(113,90,90,0.85)'];
+
+const fmtDate = (d) => (d ? new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '—');
+
+// Strict-render helper: real value from MySQL, or an explicit empty state.
+const OrNotProvided = ({ value }) =>
+  (value
+    ? <>{value}</>
+    : <span className="italic text-[#44444E]/70">Not provided</span>);
+
+const EmptyList = ({ text = 'None added yet.' }) => (
+  <p className="text-xs text-[#44444E] bg-[#D3DAD9]/25 border border-[#37353E]/10 rounded-xl px-3.5 py-4">
+    {text}
+  </p>
+);
+
+export default function ProjectDetails() {
+  const { navigate, role, showToast, activeProject, myProjects, openProjectWizard, refreshProjects } = useApp();
+  const [tab, setTab] = useState('milestones');
+
+  // Live records from MySQL — never seeded with mock values
+  const [tasks, setTasks] = useState([]);
+  const [loadingTasks, setLoadingTasks] = useState(true);
+  const [milestones, setMilestones] = useState([]);
+  const [loadingMilestones, setLoadingMilestones] = useState(false);
+  const [team, setTeam] = useState([]);
+  const [loadingTeam, setLoadingTeam] = useState(false);
+  const [savingDue, setSavingDue] = useState(false);
+  const [dueDraft, setDueDraft] = useState('');
+  const [savingStatus, setSavingStatus] = useState(false);
+
+  // Deliverables (projects_projectdocument)
+  const [docs, setDocs] = useState([]);
+  const [loadingDocs, setLoadingDocs] = useState(false);
+  const [docTitle, setDocTitle] = useState('');
+  const [docType, setDocType] = useState('Requirement');
+  const [docLink, setDocLink] = useState('');
+  const [docUploading, setDocUploading] = useState(false);
+
+  const editable = canEditProject(role);            // Admin / Manager
+  const canDept = canManageProjectDept(role);       // + Department Head (task assignment hint)
+  const canDue = canChangeProjectDueDate(role);     // Admin / Manager (backend enforces 403)
+
+  // Real project from the Project Switcher
+  const live = activeProject || myProjects[0] || null;
+
+  // Load the project's tasks (Project Switcher aware)
+  useEffect(() => {
+    if (!live?.id) { setTasks([]); setLoadingTasks(false); return; }
+    let alive = true;
+    setLoadingTasks(true);
+    getRequest(`/tasks/?project=${live.id}`)
+      .then((rows) => { if (alive) setTasks(Array.isArray(rows) ? rows : rows.results || []); })
+      .catch(() => { if (alive) setTasks([]); })
+      .finally(() => { if (alive) setLoadingTasks(false); });
+    return () => { alive = false; };
+  }, [live?.id]);
+
+  // Milestones — GET /api/milestones/?project=<id>
+  useEffect(() => {
+    if (!live?.id) { setMilestones([]); return undefined; }
+    let alive = true;
+    setLoadingMilestones(true);
+    getRequest(`/milestones/?project=${live.id}`)
+      .then((rows) => { if (alive) setMilestones(Array.isArray(rows) ? rows : rows.results || []); })
+      .catch(() => { if (alive) setMilestones([]); })
+      .finally(() => { if (alive) setLoadingMilestones(false); });
+    return () => { alive = false; };
+  }, [live?.id]);
+
+  // Assigned team — GET /api/allocations/?project=<id> (wizard "Team & Departments")
+  useEffect(() => {
+    if (!live?.id) { setTeam([]); return undefined; }
+    let alive = true;
+    setLoadingTeam(true);
+    getRequest(`/allocations/?project=${live.id}`)
+      .then((rows) => { if (alive) setTeam(Array.isArray(rows) ? rows : rows.results || []); })
+      .catch(() => { if (alive) setTeam([]); })
+      .finally(() => { if (alive) setLoadingTeam(false); });
+    return () => { alive = false; };
+  }, [live?.id]);
+
+  // Keep the inline due-date draft in sync with the server value
+  useEffect(() => { setDueDraft(live?.target_end_date || ''); }, [live?.id, live?.target_end_date]);
+
+  const loadDocs = (id) => {
+    if (!id) { setDocs([]); return; }
+    setLoadingDocs(true);
+    getRequest(`/project-documents/?project=${id}`)
+      .then((rows) => setDocs(Array.isArray(rows) ? rows : rows.results || []))
+      .catch(() => setDocs([]))
+      .finally(() => setLoadingDocs(false));
+  };
+  useEffect(() => { loadDocs(live?.id); }, [live?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const uploadDoc = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !live?.id) return;
+    if (file.size > 10 * 1024 * 1024) { showToast('Files are limited to 10 MB'); return; }
+    const fd = new FormData();
+    fd.append('project', live.id);
+    fd.append('title', docTitle.trim() || file.name);
+    fd.append('doc_type', docType);
+    if (docLink.trim()) fd.append('blob_url', docLink.trim());
+    fd.append('file', file);
+    setDocUploading(true);
+    try {
+      const created = await uploadRequest('/project-documents/', fd);
+      setDocs((rows) => [created, ...rows]);
+      setDocTitle(''); setDocLink('');
+      showToast('Document uploaded');
+    } catch (err) {
+      showToast(err?.message || 'Could not upload the document');
+    } finally {
+      setDocUploading(false);
+    }
+  };
+
+  const addDocLink = async (e) => {
+    e.preventDefault();
+    if (!live?.id || !docLink.trim()) { showToast('Paste a link to add'); return; }
+    setDocUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append('project', live.id);
+      fd.append('title', docTitle.trim() || 'Linked document');
+      fd.append('doc_type', docType);
+      fd.append('blob_url', docLink.trim());
+      const created = await uploadRequest('/project-documents/', fd);
+      setDocs((rows) => [created, ...rows]);
+      setDocTitle(''); setDocLink('');
+      showToast('Document link added');
+    } catch (err) {
+      showToast(err?.message || 'Could not add the link');
+    } finally {
+      setDocUploading(false);
+    }
+  };
+
+  const removeDoc = async (id) => {
+    try {
+      await deleteRequest(`/project-documents/${id}/`);
+      setDocs((rows) => rows.filter((d) => d.id !== id));
+    } catch (err) {
+      showToast(err?.message || 'Could not remove the document');
+    }
+  };
+
+  const givenCount = tasks.length;
+  const completedCount = tasks.filter((t) => t.status === 'Completed').length;
+
+  // Dynamic completion = completed_tasks / total_tasks (recalculated by Django
+  // signals on every task assign/update/complete/delete).
+  const taskPct = givenCount ? Math.round((completedCount / givenCount) * 100) : 0;
+  const pct = live ? Math.round(live.completion_percentage ?? taskPct) : 0;
+
+  // PATCH /api/projects/<id>/due-date/ — Admin & Manager only
+  const saveDueDate = (value) => {
+    if (!live?.id || !value || value === live.target_end_date) return;
+    setSavingDue(true);
+    patchRequest(`/projects/${live.id}/due-date/`, { due_date: value })
+      .then(() => { showToast('Project due date updated'); refreshProjects(); })
+      .catch((err) => { showToast(err?.message || 'Could not update the due date'); setDueDraft(live.target_end_date || ''); })
+      .finally(() => setSavingDue(false));
+  };
+
+  // PATCH /api/projects/<id>/ { status } — Admin & Manager only (select reverts on error)
+  const saveStatus = (value) => {
+    if (!live?.id || !value || value === live.status) return;
+    setSavingStatus(true);
+    patchRequest(`/projects/${live.id}/`, { status: value })
+      .then(() => { showToast(`Project status set to ${value}`); refreshProjects(); })
+      .catch((err) => showToast(err?.message || 'Could not update the project status'))
+      .finally(() => setSavingStatus(false));
+  };
+
+  // ── Clean slate: 0 projects — nothing to render but an empty state ──────
+  if (!live) {
+    return (
+      <div className="bg-white rounded-2xl border border-[#37353E]/15 shadow-sm p-8 sm:p-12 text-center space-y-4">
+        <span className="inline-flex w-12 h-12 rounded-2xl bg-[#D3DAD9]/50 items-center justify-center mx-auto">
+          <FolderPlus className="w-6 h-6 text-[#715A5A]" />
+        </span>
+        <h2 className="text-lg font-bold text-[#37353E]">No projects yet</h2>
+        <p className="text-sm text-[#44444E] max-w-md mx-auto leading-relaxed">
+          {canCreateProject(role)
+            ? 'Create the first project — projects and their tasks are stored in MySQL and appear here as soon as they are created.'
+            : 'No projects in your scope yet. An Admin or Manager creates projects; they show up here once they are assigned to you.'}
+        </p>
+        {canCreateProject(role) && (
+          <button
+            type="button" onClick={openProjectWizard}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold bg-[#715A5A] hover:bg-[#5E4A4A] text-white transition-colors"
+          >
+            <FolderPlus className="w-4 h-4" /> Create New Project
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  const code = live.project_code;
+  const title = live.name;
+  const startDate = live.start_date;
+  const endDate = live.target_end_date;
+  const managerName = live.manager_name;
+  const clientName = live.client_name;
+  const durationDays = startDate && endDate
+    ? Math.max(0, Math.round((new Date(endDate) - new Date(startDate)) / 864e5))
+    : null;
+
+  return (
+    <div className="space-y-5">
+      <article className="bg-white rounded-2xl border border-[#37353E]/15 shadow-sm overflow-hidden">
+        {/* ZONE 1: header, status, timeline, progress, PM */}
+        <section className="p-5 sm:p-6 border-b border-[#D3DAD9]/70 space-y-5">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <div className="lg:col-span-8 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-bold bg-[#37353E] text-white">
+                    {code}
+                  </span>
+                  <h2 className="text-xl sm:text-2xl font-bold text-[#37353E]">{title}</h2>
+                  <p className="text-[11px] text-[#44444E]">
+                    {live.methodology} · {live.my_role} · {live.tasks_total ?? 0} tasks ·{' '}
+                    {live.departments?.length ? live.departments.join(', ') : 'No departments linked'}
+                  </p>
+                </div>
+
+                <div className={`inline-flex items-center gap-2 pl-3 pr-2.5 py-1.5 rounded-full border text-xs font-semibold ${STATUS_STYLES[live.status]?.cls || STATUS_STYLES['Initiation'].cls}`}>
+                  <span className={`w-2 h-2 rounded-full ${STATUS_STYLES[live.status]?.dot || 'bg-slate-400'}`} />
+                  {editable ? (
+                    <select
+                      aria-label="Project Status" value={live.status} disabled={savingStatus}
+                      onChange={(e) => saveStatus(e.target.value)}
+                      className="bg-transparent focus:outline-none cursor-pointer pr-1 font-semibold appearance-none disabled:cursor-wait"
+                      title="Edit the project status (Admin & Manager)"
+                    >
+                      {Object.keys(STATUS_STYLES).map((s) => (
+                        <option key={s} value={s} className="bg-white text-[#37353E]">{s}</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <span title={`View-only access for ${role}`} className="pr-1 font-semibold">{live.status}</span>
+                  )}
+                </div>
+              </div>
+
+              <p className="text-sm text-[#44444E] leading-relaxed">
+                <OrNotProvided value={live.description} />
+              </p>
+
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-[#44444E] bg-[#D3DAD9]/30 border border-[#37353E]/10 rounded-xl px-3.5 py-2.5">
+                <div className="flex items-center gap-1.5">
+                  <Calendar className="w-3.5 h-3.5 text-[#715A5A]" />
+                  <span>Start:</span><strong className="text-[#37353E]">{fmtDate(startDate)}</strong>
+                </div>
+                <span className="text-[#37353E]/25 hidden sm:inline">|</span>
+                <div className="flex items-center gap-1.5">
+                  <CalendarCheck2 className="w-3.5 h-3.5 text-[#715A5A]" />
+                  <span>End:</span>
+                  {canDue ? (
+                    <input
+                      type="date"
+                      aria-label="Project due date"
+                      value={dueDraft}
+                      disabled={savingDue}
+                      onChange={(e) => { setDueDraft(e.target.value); saveDueDate(e.target.value); }}
+                      className="font-bold text-[#37353E] bg-transparent border-b border-dashed border-[#715A5A]/50 focus:outline-none focus:border-[#715A5A] cursor-pointer disabled:opacity-60"
+                      title="Edit the project due date (Admin & Manager only)"
+                    />
+                  ) : (
+                    <strong className="text-[#37353E]">{fmtDate(endDate)}</strong>
+                  )}
+                  {savingDue && <Loader2 className="w-3 h-3 animate-spin text-[#715A5A]" />}
+                </div>
+                <span className="text-[#37353E]/25 hidden sm:inline">|</span>
+                <div className="flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 text-[#715A5A]" />
+                  <span>Duration:</span>
+                  <strong className="text-[#37353E]">{durationDays === null ? '—' : `${durationDays} days`}</strong>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-[#44444E]">Overall Completion</span>
+                  <span className="font-bold text-[#37353E]" title="completed_tasks / total_tasks × 100 (recalculated on every task change)">
+                    {pct}% Complete · {completedCount}/{givenCount} tasks
+                  </span>
+                </div>
+                <ProgressBar pct={pct} h="h-2.5" />
+              </div>
+            </div>
+
+            {/* PM card */}
+            <div className="lg:col-span-4 bg-[#D3DAD9]/25 border border-[#37353E]/12 rounded-xl p-4 space-y-4">
+              <div className="space-y-2.5">
+                <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#44444E]">Project Manager</h3>
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-full bg-[#37353E] text-white text-xs font-bold flex items-center justify-center shrink-0">
+                    {(managerName || '?').split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase()}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-[#37353E] truncate">
+                      <OrNotProvided value={managerName} />
+                    </p>
+                    <p className="text-xs text-[#44444E] truncate">{live.methodology} delivery</p>
+                  </div>
+                </div>
+              </div>
+              <hr className="border-[#37353E]/10" />
+              <div className="grid grid-cols-2 gap-2 text-center">
+                <button
+                  type="button" onClick={() => navigate('team')}
+                  className="p-2.5 rounded-xl bg-white border border-[#37353E]/10 hover:border-[#715A5A] transition-colors"
+                >
+                  <p className="text-sm font-bold text-[#37353E]">{loadingTeam ? '…' : team.length}</p>
+                  <p className="text-[11px] text-[#44444E]">Team Members</p>
+                </button>
+                <button
+                  type="button" onClick={() => navigate('budget')}
+                  className="p-2.5 rounded-xl bg-white border border-[#37353E]/10 hover:border-[#715A5A] transition-colors"
+                >
+                  <p className="text-sm font-bold text-[#715A5A]">
+                    {live.budget_total ? `$${Number(live.budget_total).toLocaleString()}` : '—'}
+                  </p>
+                  <p className="text-[11px] text-[#44444E]">Budget</p>
+                </button>
+              </div>
+              {canCreateProject(role) && (
+                <button
+                  type="button" onClick={openProjectWizard}
+                  title="Create New Project (Admin & Manager only)"
+                  className="w-full p-2.5 rounded-xl bg-[#715A5A] hover:bg-[#5E4A4A] text-white text-xs font-bold transition-colors"
+                >
+                  + New Project
+                </button>
+              )}
+            </div>
+          </div>
+        </section>
+
+        {/* Tasks: every task of this project with Given / Completed counts */}
+        <section className="p-5 sm:p-6 border-b border-[#D3DAD9]/70 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-[#37353E] flex items-center gap-2">
+              <ListTodo className="w-4 h-4 text-[#715A5A]" />
+              <span>Tasks · {code}</span>
+            </h3>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+              <span className="px-2.5 py-0.5 rounded-full bg-[#D3DAD9]/50 text-[#37353E]">
+                Given Tasks: {givenCount}
+              </span>
+              <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                Completed Tasks: {completedCount}
+              </span>
+              <span className="px-2.5 py-0.5 rounded-full bg-[#715A5A]/15 text-[#715A5A]">{pct}% complete</span>
+            </div>
+          </div>
+
+          {loadingTasks ? (
+            <p className="flex items-center gap-2 text-xs text-[#44444E] py-2">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#715A5A]" /> Loading tasks…
+            </p>
+          ) : tasks.length ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {tasks.map((t) => (
+                <button
+                  key={t.id} type="button" onClick={() => navigate('task')}
+                  title="Open Task Details"
+                  className="text-left p-3 rounded-xl border border-[#37353E]/12 bg-white hover:border-[#715A5A] transition-all"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[10px] font-bold bg-[#37353E] text-white px-1.5 py-0.5 rounded">
+                      {t.task_code}
+                    </span>
+                    <span className={`px-1.5 py-0.5 rounded-full text-[9px] font-bold border ${TASK_PILL[t.status] || TASK_PILL['To Do']}`}>
+                      {t.status}
+                    </span>
+                  </div>
+                  <p className="text-xs font-bold text-[#37353E] mt-1.5 truncate">{t.title}</p>
+                  <p className="text-[10px] text-[#44444E] mt-0.5 flex items-center gap-1">
+                    <span className="truncate">{t.assignee_name || 'Unassigned'}{t.due_date ? ` · due ${t.due_date}` : ''}</span>
+                    <ChevronRight className="w-3 h-3 ml-auto shrink-0 opacity-50" />
+                  </p>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <EmptyList text={`No tasks yet${canDept ? ' — assign the first one from Task Details.' : '.'}`} />
+          )}
+        </section>
+
+        {/* ZONE 2: objectives + client details — API values only */}
+        <section className="p-5 sm:p-6 border-b border-[#D3DAD9]/70">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-stretch">
+            <div className="p-4 rounded-xl border border-[#37353E]/12 bg-white space-y-3">
+              <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#44444E]">Project Objectives</h3>
+              <div className="space-y-2.5 text-xs sm:text-sm text-[#44444E]">
+                <p>
+                  <strong className="text-[#37353E]">Goals:</strong>{' '}
+                  <OrNotProvided value={live.objectives} />
+                </p>
+                <p>
+                  <strong className="text-[#37353E]">Requirements:</strong>{' '}
+                  <OrNotProvided value={live.requirements_doc_blob} />
+                </p>
+                <p>
+                  <strong className="text-[#37353E]">Expected Outcomes:</strong>{' '}
+                  <span className="italic text-[#44444E]/70">Not provided</span>
+                </p>
+              </div>
+            </div>
+
+            <div className="p-4 rounded-xl border border-[#37353E]/12 bg-[#D3DAD9]/20 space-y-3">
+              <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#44444E]">Client Details</h3>
+              <div className="space-y-2 text-xs sm:text-sm text-[#44444E]">
+                <div className="flex items-center gap-2.5">
+                  <Building2 className="w-4 h-4 text-[#715A5A] shrink-0" />
+                  <span className="font-semibold text-[#37353E]"><OrNotProvided value={clientName} /></span>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <Mail className="w-4 h-4 text-[#715A5A] shrink-0" />
+                  <span className="font-mono text-[11px]"><OrNotProvided value={live.client_email} /></span>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <Phone className="w-4 h-4 text-[#715A5A] shrink-0" />
+                  <span className="italic text-[#44444E]/70">Not provided</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* ZONE 3: departments, team, milestones & deliverables */}
+        <section className="p-5 sm:p-6 space-y-6 bg-[#D3DAD9]/15">
+          <div className="space-y-2.5">
+            <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#44444E]">Departments Involved</h3>
+            <div className="flex flex-wrap gap-2">
+              {live.departments?.length
+                ? live.departments.map((d) => (
+                    <span key={d} className="px-3 py-1 rounded-full text-xs font-semibold bg-white text-[#37353E] border border-[#37353E]/15">
+                      {d}
+                    </span>
+                  ))
+                : <span className="text-[11px] text-[#44444E]">None added yet.</span>}
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#44444E]">Assigned Team</h3>
+              <button type="button" onClick={() => navigate('team')} className="text-xs font-semibold text-[#715A5A] hover:underline">
+                Manage Full Team →
+              </button>
+            </div>
+            {loadingTeam ? (
+              <p className="flex items-center gap-2 text-xs text-[#44444E] py-1">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#715A5A]" /> Loading team…
+              </p>
+            ) : team.length ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                {team.map((m, i) => (
+                  <div key={m.id} className="flex items-center gap-2.5 p-2.5 rounded-xl bg-white border border-[#37353E]/12">
+                    <span
+                      className="w-8 h-8 rounded-full text-white text-xs font-bold flex items-center justify-center shrink-0"
+                      style={{ background: TEAM_TONES[i % TEAM_TONES.length] }}
+                    >
+                      {(m.user_name || '?').split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase()}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-[#37353E] truncate">{m.user_name}</p>
+                      <p className="text-[11px] text-[#44444E] truncate">
+                        {m.project_role || 'Team member'}
+                        {m.workload_pct != null ? ` · ${m.workload_pct}%` : ''}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <EmptyList />
+            )}
+          </div>
+
+          {/* Milestones / Deliverables tabs */}
+          <div className="bg-white rounded-xl border border-[#37353E]/15 overflow-hidden">
+            <div className="flex items-center gap-1 p-2 bg-[#D3DAD9]/35 border-b border-[#37353E]/10">
+              <button
+                type="button" onClick={() => setTab('milestones')}
+                className={`px-3.5 py-1.5 rounded-lg text-xs transition-all ${
+                  tab === 'milestones' ? 'font-bold bg-[#37353E] text-white' : 'font-semibold text-[#44444E] hover:bg-white/60'
+                }`}
+              >
+                Milestones ({milestones.length})
+              </button>
+              <button
+                type="button" onClick={() => setTab('deliverables')}
+                className={`px-3.5 py-1.5 rounded-lg text-xs transition-all ${
+                  tab === 'deliverables' ? 'font-bold bg-[#37353E] text-white' : 'font-semibold text-[#44444E] hover:bg-white/60'
+                }`}
+              >
+                Deliverables ({docs.length})
+              </button>
+            </div>
+
+            {tab === 'milestones' ? (
+              <div className="p-4 space-y-2.5">
+                {loadingMilestones ? (
+                  <p className="flex items-center gap-2 text-xs text-[#44444E] py-1">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#715A5A]" /> Loading milestones…
+                  </p>
+                ) : milestones.length ? (
+                  milestones.map((m) => (
+                    <div key={m.id} className="flex items-center justify-between gap-3 p-3 rounded-xl border border-[#37353E]/12">
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-[#37353E] truncate">{m.title}</p>
+                        {m.description && (
+                          <p className="text-[11px] text-[#44444E] truncate mt-0.5">{m.description}</p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <span className="text-[11px] font-medium text-[#44444E]">{fmtDate(m.due_date)}</span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                            m.is_completed
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : m.client_approved
+                                ? 'bg-sky-50 text-sky-700 border-sky-200'
+                                : 'bg-slate-100 text-slate-600 border-slate-200'
+                          }`}
+                        >
+                          {m.is_completed ? 'Completed' : m.client_approved ? 'Client Approved' : 'Pending'}
+                        </span>
+                      </div>
+                    </div>
+                  ))
+                ) : (
+                  <EmptyList />
+                )}
+              </div>
+            ) : (
+              <div className="p-4 space-y-3">
+                {loadingDocs ? (
+                  <p className="flex items-center gap-2 text-xs text-[#44444E] py-1">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#715A5A]" /> Loading deliverables…
+                  </p>
+                ) : docs.length ? (
+                  <div className="space-y-2.5">
+                    {docs.map((d) => (
+                      <div key={d.id} className="flex items-center justify-between gap-3 p-3 rounded-xl border border-[#37353E]/12">
+                        <div className="min-w-0 flex items-start gap-2.5">
+                          <FileText className="w-4 h-4 text-[#715A5A] mt-0.5 shrink-0" />
+                          <div className="min-w-0">
+                            <a href={mediaUrl(d.blob_url)} target="_blank" rel="noreferrer" className="text-xs font-semibold text-[#37353E] hover:text-[#715A5A] hover:underline truncate block">
+                              {d.title}
+                            </a>
+                            <p className="text-[10px] text-[#44444E]">{d.doc_type}{d.uploaded_by_name ? ` · ${d.uploaded_by_name}` : ''}</p>
+                          </div>
+                        </div>
+                        {canDept && (
+                          <button type="button" onClick={() => removeDoc(d.id)} className="text-[#44444E]/50 hover:text-rose-600 shrink-0" title="Remove">
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <EmptyList text="None added yet — no deliverable documents have been uploaded for this project." />
+                )}
+
+                {canDept && (
+                  <div className="border-t border-[#D3DAD9]/70 pt-3 space-y-2.5">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#44444E]">Add deliverable</p>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <input value={docTitle} onChange={(e) => setDocTitle(e.target.value)} placeholder="Title (optional)" className="rounded-xl border border-[#37353E]/15 px-3 py-2 text-xs text-[#37353E] focus:outline-none focus:ring-2 focus:ring-[#715A5A]/30" />
+                      <select value={docType} onChange={(e) => setDocType(e.target.value)} className="rounded-xl border border-[#37353E]/15 px-3 py-2 text-xs text-[#37353E] bg-white focus:outline-none focus:ring-2 focus:ring-[#715A5A]/30">
+                        {['Requirement', 'Architecture', 'Contract', 'Closure Report'].map((t) => <option key={t} value={t}>{t}</option>)}
+                      </select>
+                      <input value={docLink} onChange={(e) => setDocLink(e.target.value)} placeholder="Link (optional)" className="rounded-xl border border-[#37353E]/15 px-3 py-2 text-xs text-[#37353E] focus:outline-none focus:ring-2 focus:ring-[#715A5A]/30" />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className={`inline-flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold bg-[#715A5A] hover:bg-[#5E4A4A] text-white cursor-pointer ${docUploading ? 'opacity-60 pointer-events-none' : ''}`}>
+                        {docUploading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                        <span>{docUploading ? 'Saving…' : 'Upload file'}</span>
+                        <input type="file" className="hidden" onChange={uploadDoc} disabled={docUploading} />
+                      </label>
+                      <button type="button" onClick={addDocLink} disabled={docUploading || !docLink.trim()} className="inline-flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold border border-[#37353E]/20 text-[#37353E] hover:bg-[#D3DAD9]/30 disabled:opacity-50">
+                        <Link2 className="w-3.5 h-3.5" /> Add link
+                      </button>
+                      <span className="text-[10px] text-[#44444E]">File or link · max 10 MB</span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+      </article>
+    </div>
+  );
+}

@@ -1,0 +1,399 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useApp, ProgressBar } from '../ui';
+import { fmtUSD } from '../data';
+import { canLogExpense, canRequestFunds, canApproveFunds, accessLevel, accessTone } from '../access';
+import { getRequest, postRequest, ApiError } from '../api';
+
+const HIST_PILLS = ['All', 'Payroll', 'Infrastructure', 'Software License', 'Other'];
+const EMPTY = 'text-xs text-[#44444E] bg-[#D3DAD9]/25 border border-[#37353E]/10 rounded-xl px-3.5 py-4';
+
+export default function BudgetDetails({ openBudgetModal }) {
+  const { role, showToast, activeProject } = useApp();
+  const [histFilter, setHistFilter] = useState('All');
+  const [busyId, setBusyId] = useState(null);
+
+  // ---- live finance data for the active project scope ---------------------
+  const [budgets, setBudgets] = useState([]);
+  const [reqs, setReqs] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  const scopeQuery = activeProject?.id ? `?project=${activeProject.id}` : '';
+
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    Promise.all([
+      getRequest(`/budgets/${scopeQuery}`),
+      getRequest(`/extra-funds/${scopeQuery}`),
+    ])
+      .then(([b, r]) => {
+        if (!alive) return;
+        setBudgets(Array.isArray(b) ? b : b.results || []);
+        setReqs(Array.isArray(r) ? r : r.results || []);
+      })
+      .catch(() => { if (alive) { setBudgets([]); setReqs([]); } })
+      .finally(() => { if (alive) setLoading(false); });
+    return () => { alive = false; };
+  }, [scopeQuery]);
+
+  // The Log Expense / Request Extra Funds modal writes through the API and
+  // announces the change here so this page shows the new rows immediately.
+  useEffect(() => {
+    const onChange = () => load();
+    window.addEventListener('az-budget-changed', onChange);
+    return () => window.removeEventListener('az-budget-changed', onChange);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopeQuery]);
+
+  // Re-fetch after a write (approve/reject).
+  const load = () => {
+    Promise.all([
+      getRequest(`/budgets/${scopeQuery}`),
+      getRequest(`/extra-funds/${scopeQuery}`),
+    ])
+      .then(([b, r]) => {
+        setBudgets(Array.isArray(b) ? b : b.results || []);
+        setReqs(Array.isArray(r) ? r : r.results || []);
+      })
+      .catch(() => { setBudgets([]); setReqs([]); });
+  };
+
+  const mayExpense = canLogExpense(role);     // Admin / Manager
+  const mayRequest = canRequestFunds(role);   // + Department Head
+  const mayApprove = canApproveFunds(role);   // Admin / Manager
+  const level = accessLevel('budget', role);
+
+  const hasBudget = budgets.length > 0;
+
+  // ---- derived, all from API rows ----------------------------------------
+  const total = budgets.reduce((s, b) => s + Number(b.total_amount || 0), 0);
+  const spent = budgets.reduce((s, b) => s + Number(b.spent_amount || 0), 0);
+  const rem = total - spent;
+  const util = total ? (spent / total) * 100 : 0;
+
+  const allExpenses = useMemo(
+    () => budgets.flatMap((b) => (b.expenses || []).map((e) => ({ ...e, project_code: b.project_code }))),
+    [budgets],
+  );
+
+  // Cost breakdown grouped by the real Expense.Category enum
+  const cats = useMemo(() => {
+    const map = new Map();
+    allExpenses.forEach((e) => map.set(e.category, (map.get(e.category) || 0) + Number(e.amount || 0)));
+    return [...map.entries()].sort((a, b) => b[1] - a[1]);
+  }, [allExpenses]);
+
+  // Department allocations summed across every budget in scope
+  const depts = useMemo(() => {
+    const map = new Map();
+    budgets.forEach((b) => (b.allocations || []).forEach((a) => {
+      const cur = map.get(a.department_name) || { name: a.department_name, alloc: 0, spent: 0 };
+      cur.alloc += Number(a.allocated_amount || 0);
+      cur.spent += Number(a.spent_amount || 0);
+      map.set(a.department_name, cur);
+    }));
+    return [...map.values()];
+  }, [budgets]);
+
+  const rows = histFilter === 'All' ? allExpenses : allExpenses.filter((x) => x.category === histFilter);
+
+  const resolveReq = async (id, decision) => {
+    setBusyId(id);
+    try {
+      await postRequest(`/extra-funds/${id}/${decision === 'Approved' ? 'approve' : 'reject'}/`, {});
+      showToast(`Request ${decision.toLowerCase()}`);
+      load();
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : 'Could not update the request');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const primaryBudgetId = budgets.length === 1 ? budgets[0].id : null;
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold text-[#37353E] flex items-center gap-2">
+            Budget &amp; Cost Details
+            {activeProject && (
+              <span className="font-mono text-[11px] font-bold bg-[#715A5A] text-white px-2 py-0.5 rounded-md">
+                {activeProject.project_code}
+              </span>
+            )}
+          </h2>
+          <p className="text-xs text-[#44444E]">
+            {activeProject
+              ? `Baseline budget, department allocations, extra fund requests, and cost history for ${activeProject.name}.`
+              : 'Baseline budget, department allocations, extra fund requests, and cost history across your scope.'}
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <span
+            title={`${role} access to Budget Details`}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold ${accessTone(level)}`}
+          >
+            Access: {level}
+          </span>
+          {mayRequest && (
+            <button
+              type="button"
+              onClick={() => openBudgetModal('request', primaryBudgetId)}
+              disabled={!hasBudget}
+              title={hasBudget ? 'Request additional funding' : 'No budget in scope yet'}
+              className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-white text-[#37353E] border border-[#37353E]/15 hover:bg-slate-50 shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              + Request Extra Funds
+            </button>
+          )}
+          {mayExpense && (
+            <button
+              type="button"
+              onClick={() => openBudgetModal('expense', primaryBudgetId)}
+              disabled={!hasBudget}
+              title={hasBudget ? 'Log an expense against this budget' : 'No budget in scope yet'}
+              className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#715A5A] hover:bg-[#5E4A4A] text-white shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              + Log Expense
+            </button>
+          )}
+          {!mayRequest && !mayExpense && (
+            <span className="px-3 py-2 rounded-xl text-xs font-semibold bg-[#D3DAD9]/50 text-[#44444E]">
+              {level === 'Summary' ? 'Summary view — reporting only' : `${level} access`}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {!hasBudget && !loading && (
+        <p className={EMPTY}>
+          No budget has been created for this scope yet — an Admin or Manager sets the baseline budget
+          when creating a project (step 3 of the wizard).
+        </p>
+      )}
+
+      {/* KPI cards */}
+      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white rounded-2xl border border-[#37353E]/15 p-4 shadow-sm">
+          <p className="text-xs font-medium text-[#44444E]">Initial Approved Budget</p>
+          <p className="text-2xl font-bold text-[#37353E] mt-1">{loading ? '—' : fmtUSD(total)}</p>
+          <p className="text-[11px] text-[#44444E] mt-1">
+            {loading ? 'Loading…' : `${budgets.length} budget${budgets.length === 1 ? '' : 's'} in scope`}
+          </p>
+        </div>
+        <div className="bg-white rounded-2xl border border-[#37353E]/15 p-4 shadow-sm">
+          <p className="text-xs font-medium text-[#44444E]">Actual Spending</p>
+          <p className="text-2xl font-bold text-[#37353E] mt-1">{loading ? '—' : fmtUSD(spent)}</p>
+          <p className="text-[11px] text-[#44444E] mt-1">
+            {loading ? 'Loading…' : `Across ${cats.length} cost categor${cats.length === 1 ? 'y' : 'ies'}`}
+          </p>
+        </div>
+        <div className="bg-white rounded-2xl border border-[#37353E]/15 p-4 shadow-sm">
+          <p className="text-xs font-medium text-[#44444E]">Remaining Budget</p>
+          <p className="text-2xl font-bold text-emerald-600 mt-1">{loading ? '—' : fmtUSD(rem)}</p>
+          <p className="text-[11px] text-[#44444E] mt-1">Available runway</p>
+        </div>
+        <div className="bg-white rounded-2xl border border-[#37353E]/15 p-4 shadow-sm space-y-2">
+          <div className="flex items-center justify-between">
+            <p className="text-xs font-medium text-[#44444E]">Budget Utilization</p>
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                util > 90 ? 'bg-rose-50 text-rose-700' : util > 75 ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700'
+              }`}
+            >
+              {!hasBudget ? '—' : util > 90 ? 'Critical' : util > 75 ? 'Watch' : 'Healthy'}
+            </span>
+          </div>
+          <p className="text-2xl font-bold text-[#715A5A]">{loading ? '—' : `${util.toFixed(1)}%`}</p>
+          <ProgressBar pct={hasBudget ? util : 0} h="h-2" />
+        </div>
+      </section>
+
+      {/* Row 1: cost breakdown + dept allocations */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <section className="lg:col-span-5 bg-white rounded-2xl border border-[#37353E]/15 shadow-sm p-5 space-y-4">
+          <h3 className="text-sm font-bold text-[#37353E]">Cost Breakdown</h3>
+          {loading ? (
+            <p className="text-xs text-[#44444E]">Loading…</p>
+          ) : cats.length ? (
+            <>
+              <div className="w-full h-3 bg-[#D3DAD9] rounded-full overflow-hidden flex">
+                {cats.map(([name, value], i) => (
+                  <div
+                    key={name}
+                    className="h-full"
+                    style={{
+                      width: `${(value / (spent || 1)) * 100}%`,
+                      background: ['#37353E', '#715A5A', 'rgba(68,68,78,0.5)', 'rgba(113,90,90,0.35)'][i % 4],
+                    }}
+                  />
+                ))}
+              </div>
+              <div className="space-y-2.5 text-xs">
+                {cats.map(([name, value], i) => (
+                  <div key={name} className="p-3 rounded-xl bg-[#D3DAD9]/25 flex justify-between items-center">
+                    <span className="font-semibold text-[#37353E]">{name}</span>
+                    <strong className={`text-sm ${i === 0 ? 'text-[#37353E]' : i === 1 ? 'text-[#715A5A]' : 'text-[#44444E]'}`}>
+                      {fmtUSD(value)}
+                    </strong>
+                  </div>
+                ))}
+              </div>
+            </>
+          ) : (
+            <p className={EMPTY}>No expenses logged yet — use “+ Log Expense” to record real spending.</p>
+          )}
+        </section>
+
+        <section className="lg:col-span-7 bg-white rounded-2xl border border-[#37353E]/15 shadow-sm p-5 space-y-3.5">
+          <h3 className="text-sm font-bold text-[#37353E]">Department Budget Allocation</h3>
+          {loading ? (
+            <p className="text-xs text-[#44444E]">Loading…</p>
+          ) : depts.length ? (
+            <div className="space-y-3">
+              {depts.map((d) => {
+                const p = d.alloc ? Math.round((d.spent / d.alloc) * 100) : 0;
+                return (
+                  <div key={d.name} className="space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span className="font-bold text-[#37353E]">{d.name || 'Unassigned'}</span>
+                      <span className="text-[#44444E]">
+                        <strong>{fmtUSD(d.spent)}</strong> / {fmtUSD(d.alloc)} ({p}%)
+                      </span>
+                    </div>
+                    <ProgressBar pct={p} color={p > 85 ? '#d97706' : '#715A5A'} h="h-2" />
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <p className={EMPTY}>No department allocations yet — they are added when the budget is split by department.</p>
+          )}
+        </section>
+      </div>
+
+      {/* Row 2: requests + history */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <section className="lg:col-span-5 bg-white rounded-2xl border border-[#37353E]/15 shadow-sm p-5 space-y-3.5">
+          <h3 className="text-sm font-bold text-[#37353E]">Additional Fund Requests</h3>
+          <div className="space-y-3">
+            {loading ? (
+              <p className="text-xs text-[#44444E]">Loading…</p>
+            ) : reqs.length ? (
+              reqs.map((r) => (
+                <div key={r.id} className="p-3.5 rounded-xl border border-[#37353E]/12 bg-[#D3DAD9]/15 space-y-2 text-xs">
+                  <div className="flex justify-between items-start gap-2">
+                    <div className="min-w-0">
+                      <p className="font-bold text-[#37353E]">{r.justification || 'No justification provided'}</p>
+                      <p className="text-[11px] text-[#44444E] truncate">
+                        {r.project_code} • {r.department_name || 'No dept'} •{' '}
+                        <strong>+{fmtUSD(Number(r.requested_amount))}</strong>
+                      </p>
+                      <p className="text-[10px] text-[#44444E]">Requested by {r.requested_by_name}</p>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                        r.status === 'Approved'
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : r.status === 'Rejected'
+                            ? 'bg-rose-50 text-rose-700'
+                            : 'bg-amber-50 text-amber-700'
+                      }`}
+                    >
+                      {r.status}
+                    </span>
+                  </div>
+                  {r.status === 'Pending' && mayApprove && (
+                    <div className="flex gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={busyId === r.id}
+                        onClick={() => resolveReq(r.id, 'Approved')}
+                        className="flex-1 py-1.5 rounded-lg bg-[#715A5A] hover:bg-[#5E4A4A] text-white font-semibold disabled:opacity-60"
+                      >
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyId === r.id}
+                        onClick={() => resolveReq(r.id, 'Rejected')}
+                        className="flex-1 py-1.5 rounded-lg bg-white border border-[#37353E]/15 text-[#37353E] font-semibold disabled:opacity-60"
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  )}
+                  {r.status === 'Pending' && !mayApprove && (
+                    <p className="text-[10px] font-semibold text-[#44444E] pt-1">
+                      Awaiting Manager approval · your access: {level}
+                    </p>
+                  )}
+                </div>
+              ))
+            ) : (
+              <p className={EMPTY}>No fund requests yet.</p>
+            )}
+          </div>
+        </section>
+
+        <section className="lg:col-span-7 bg-white rounded-2xl border border-[#37353E]/15 shadow-sm overflow-hidden">
+          <div className="p-5 pb-3 border-b border-[#D3DAD9]/70 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-[#37353E]">Cost History &amp; Approvals</h3>
+            <div className="flex gap-1 flex-wrap">
+              {HIST_PILLS.map((p) => (
+                <button
+                  key={p} type="button" onClick={() => setHistFilter(p)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] ${
+                    histFilter === p ? 'font-bold bg-[#37353E] text-white' : 'font-semibold bg-[#D3DAD9]/50 text-[#37353E]'
+                  }`}
+                >
+                  {p === 'Infrastructure' ? 'Infra' : p === 'Software License' ? 'Licence' : p}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse min-w-[480px]">
+              <thead>
+                <tr className="bg-[#37353E] text-white text-[11px] uppercase tracking-wider">
+                  <th className="py-2.5 px-4">Date</th>
+                  <th className="py-2.5 px-3">Entry</th>
+                  <th className="py-2.5 px-3">Dept</th>
+                  <th className="py-2.5 px-4 text-right">Amount</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#D3DAD9]/70 text-xs">
+                {rows.map((h) => (
+                  <tr key={h.id} className="hover:bg-[#D3DAD9]/20">
+                    <td className="py-2.5 px-4 text-[#44444E]">
+                      {h.incurred_date ? new Date(h.incurred_date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '—'}
+                    </td>
+                    <td className="py-2.5 px-3 font-semibold text-[#37353E]">
+                      {h.description || h.category}
+                      <div className="font-normal text-[10px] text-[#44444E]">
+                        {h.project_code} · {h.logged_by_name || 'Unknown'}
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 text-[#44444E]">{h.department_name || '—'}</td>
+                    <td className="py-2.5 px-4 text-right font-bold text-[#37353E]">
+                      -{fmtUSD(Number(h.amount))}
+                    </td>
+                  </tr>
+                ))}
+                {!rows.length && (
+                  <tr>
+                    <td colSpan={4} className="py-6 text-center text-[#44444E]">
+                      {loading ? 'Loading…' : 'No entries in this category.'}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,14 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", system-ui, -apple-system, sans-serif;
+  --color-az-dark: #37353e;
+  --color-az-graphite: #44444e;
+  --color-az-mauve: #715a5a;
+  --color-az-mauve-hover: #5e4a4a;
+  --color-az-mist: #d3dad9;
+}
+
+html {
+  scroll-behavior: smooth;
+}

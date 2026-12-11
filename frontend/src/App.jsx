@@ -1,0 +1,192 @@
+import { useEffect, useMemo, useState } from 'react';
+import { AppProvider, useApp } from './ui';
+import { TopBar, Sidebar, Modals } from './chrome';
+import { hasAccess, accessLevel, MODULE_LABELS } from './access';
+import { fetchNotifications, markNotifRead, markAllNotifsRead } from './notifications';
+
+import Login from './pages/Login';
+import Dashboard from './pages/Dashboard';
+import ProjectDetails from './pages/ProjectDetails';
+import TaskDetails from './pages/TaskDetails';
+import TeamDetails from './pages/TeamDetails';
+import BudgetDetails from './pages/BudgetDetails';
+import Reports from './pages/Reports';
+import Notifications from './pages/Notifications';
+import AdminModules from './pages/AdminModules';
+import ProjectWizard from './wizard';
+
+function Workspace() {
+  const { page, navigate, role, user, showToast, activeProject, workload } = useApp();
+
+  // Sidebar (mobile drawer open / desktop collapsed)
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+
+  // Modals
+  const [budgetModal, setBudgetModal] = useState(null); // 'expense' | 'request' | null
+  const [prefsOpen, setPrefsOpen] = useState(false);
+
+  // Notification Center feed — GET /api/notifications/?mine=true (polls every 30s)
+  const [notifs, setNotifs] = useState([]);
+  const unread = notifs.filter((n) => !n.read).length;
+
+  const loadNotifs = () =>
+    fetchNotifications()
+      .then(setNotifs)
+      .catch(() => { /* server unreachable — keep last feed */ });
+
+  useEffect(() => {
+    if (!user) { setNotifs([]); return; }
+    loadNotifs();
+    const iv = setInterval(loadNotifs, 30000);
+    return () => clearInterval(iv);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id]);
+
+  // RBAC guard: bounce to dashboard when the role cannot open the current page
+  useEffect(() => {
+    if (role && page && !hasAccess(page, role)) {
+      showToast(`No access: ${role} cannot open ${MODULE_LABELS[page] || page}`);
+      navigate('dashboard');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [role, page]);
+
+  const toggleRead = (id) => {
+    const current = notifs.find((n) => n.id === id);
+    const next = !current?.read;
+    setNotifs((s) => s.map((n) => (n.id === id ? { ...n, read: next } : n)));
+    markNotifRead(id, next).catch(loadNotifs);
+  };
+
+  const markAll = () => {
+    markAllNotifsRead()
+      .then(() => setNotifs((s) => s.map((n) => ({ ...n, read: true }))))
+      .then(() => showToast('All notifications marked as read'))
+      .catch(() => showToast('Could not update notifications'));
+  };
+
+  const openTarget = (n) => {
+    if (!n.read) {
+      setNotifs((s) => s.map((x) => (x.id === n.id ? { ...x, read: true } : x)));
+      markNotifRead(n.id, true).catch(() => {});
+    }
+    navigate(n.target);
+  };
+
+  // Close mobile sidebar on resize to desktop
+  useEffect(() => {
+    const onResize = () => {
+      if (window.innerWidth >= 1024) setSidebarOpen(false);
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const pages = useMemo(
+    () => ({
+      dashboard: <Dashboard />,
+      project: <ProjectDetails />,
+      task: <TaskDetails />,
+      team: <TeamDetails />,
+      budget: <BudgetDetails openBudgetModal={(mode, budgetId) => setBudgetModal({ mode, budgetId })} />,
+      reports: <Reports />,
+      notifications: (
+        <Notifications
+          notifs={notifs}
+          onToggleRead={toggleRead}
+          onMarkAll={markAll}
+          onOpenTarget={openTarget}
+          openPrefs={() => setPrefsOpen(true)}
+        />
+      ),
+      admin: <AdminModules />,
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [role, notifs]
+  );
+
+  // Current module's access level for the top-bar badge
+  const level = accessLevel(page, role);
+
+  return (
+    <div className="bg-[#D3DAD9] min-h-screen">
+      <TopBar
+        unread={unread}
+        onToggleSidebar={() => {
+          if (window.innerWidth < 1024) setSidebarOpen((v) => !v);
+          else setSidebarCollapsed((v) => !v);
+        }}
+      />
+
+      <Sidebar
+        open={sidebarOpen}
+        collapsed={sidebarCollapsed}
+        onClose={() => setSidebarOpen(false)}
+        unread={unread}
+      />
+
+      <main className={`pt-14 min-h-screen transition-all duration-200 ${sidebarCollapsed ? 'lg:pl-0' : 'lg:pl-60'}`}>
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24">
+          {/* Access-level ribbon for the current module */}
+          <div className="mb-4 flex flex-wrap items-center gap-2 text-[11px]">
+            <span className="font-bold uppercase tracking-wider text-[#44444E]">
+              {user?.full_name} · {role}
+            </span>
+            <span className="text-[#37353E]/30">/</span>
+            <span className="font-semibold text-[#44444E]">{MODULE_LABELS[page]}</span>
+            <span className="px-2 py-0.5 rounded-md border border-[#37353E]/15 bg-white font-bold text-[#37353E]">
+              Access: {level}
+            </span>
+            {activeProject && (
+              <span className="px-2 py-0.5 rounded-md border border-[#715A5A]/30 bg-[#715A5A]/8 font-mono font-bold text-[#715A5A]">
+                Scope: {activeProject.project_code}
+              </span>
+            )}
+            {workload.warning && (
+              <span
+                title="Combined workload across all your projects exceeds 100%"
+                className="px-2 py-0.5 rounded-md border border-amber-300 bg-amber-50 font-bold text-amber-700"
+              >
+                Workload {workload.total}% — over 100%
+              </span>
+            )}
+          </div>
+
+          {pages[page] || pages.dashboard}
+        </div>
+      </main>
+
+      <ProjectWizard />
+
+      <Modals
+        budgetModal={budgetModal}
+        onCloseBudget={() => setBudgetModal(null)}
+        prefsOpen={prefsOpen}
+        onClosePrefs={() => setPrefsOpen(false)}
+      />
+    </div>
+  );
+}
+
+/** Login gate: no user → Login screen; otherwise the workspace. */
+function Gate() {
+  const { user, authReady } = useApp();
+  if (!authReady && !user) {
+    return (
+      <div className="min-h-screen bg-[#37353E] flex items-center justify-center text-white text-sm font-semibold">
+        Loading AnalyZenith…
+      </div>
+    );
+  }
+  if (!user) return <Login />;
+  return <Workspace />;
+}
+
+export default function App() {
+  return (
+    <AppProvider>
+      <Gate />
+    </AppProvider>
+  );
+}

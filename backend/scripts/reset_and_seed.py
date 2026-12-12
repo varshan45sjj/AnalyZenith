@@ -21,10 +21,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'core.settings')
 django.setup()
 
-from accounts.models import Department, Role, User  # noqa: E402
+from accounts.models import AuditLog, Attendance, ClientProfile, Department, Role, User  # noqa: E402
 from deployments.models import Deployment  # noqa: E402
 from development.models import DailyUpdate  # noqa: E402
-from finance.models import Budget, Expense  # noqa: E402
+from finance.models import Budget, CostHistory, Expense  # noqa: E402
 from monitoring.models import Incident  # noqa: E402
 from notifications.models import Notification  # noqa: E402
 from projects.models import Project, ProjectDepartment, ProjectDocument  # noqa: E402
@@ -32,11 +32,21 @@ from quality.models import BugReport, TestCase  # noqa: E402
 from reports.models import SavedReport  # noqa: E402
 from resources.models import ResourceAllocation  # noqa: E402
 from tasks.models import (  # noqa: E402
-    Milestone, Task, TaskAttachment, TaskComment, TaskCompletionReport, TaskDependency,
+    Milestone, MilestoneChangeRequest, Task, TaskActivity, TaskAttachment, TaskComment,
+    TaskCompletionReport, TaskDependency,
 )
 
 # -- 1. wipe - children first, projects before the users they PROTECT ------
 WIPE = [
+    # audit rows are NOT cascaded (actor SET NULL, target_id is a string) and
+    # attendance/client profiles die with their user - wipe them explicitly so
+    # a reset really is a clean slate.
+    ('accounts_auditlog', AuditLog),
+    ('accounts_attendance', Attendance),
+    ('accounts_clientprofile', ClientProfile),
+    ('finance_costhistory', CostHistory),       # FKs to project + budget
+    ('tasks_milestonechangerequest', MilestoneChangeRequest),
+    ('tasks_taskactivity', TaskActivity),       # FK to task
     ('notifications_notification', Notification),
     ('tasks_taskcomment', TaskComment),
     ('tasks_taskcompletionreport', TaskCompletionReport),

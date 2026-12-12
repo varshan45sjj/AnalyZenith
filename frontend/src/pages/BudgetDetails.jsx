@@ -4,8 +4,19 @@ import { fmtUSD } from '../data';
 import { canLogExpense, canRequestFunds, canApproveFunds, accessLevel, accessTone } from '../access';
 import { getRequest, postRequest, ApiError } from '../api';
 
-const HIST_PILLS = ['All', 'Payroll', 'Infrastructure', 'Software License', 'Other'];
+const HIST_PILLS = ['All', 'Budget Created', 'Budget Approved', 'Expense Logged', 'Extra Funds Requested', 'Extra Funds Approved', 'Extra Funds Rejected'];
 const EMPTY = 'text-xs text-[#44444E] bg-[#D3DAD9]/25 border border-[#37353E]/10 rounded-xl px-3.5 py-4';
+
+// Exact finance_costhistory timestamps (DATETIME(6)) + the actor's name.
+const fmtStamp = (iso) => {
+  if (!iso) return '-';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return d.toLocaleString('en-IN', {
+    day: '2-digit', month: 'short', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true,
+  });
+};
 
 export default function BudgetDetails({ openBudgetModal }) {
   const { role, showToast, activeProject } = useApp();
@@ -15,6 +26,7 @@ export default function BudgetDetails({ openBudgetModal }) {
   // ---- live finance data for the active project scope ---------------------
   const [budgets, setBudgets] = useState([]);
   const [reqs, setReqs] = useState([]);
+  const [costs, setCosts] = useState([]);
   const [loading, setLoading] = useState(true);
 
   const scopeQuery = activeProject?.id ? `?project=${activeProject.id}` : '';
@@ -25,13 +37,15 @@ export default function BudgetDetails({ openBudgetModal }) {
     Promise.all([
       getRequest(`/budgets/${scopeQuery}`),
       getRequest(`/extra-funds/${scopeQuery}`),
+      getRequest(`/cost-history/${scopeQuery}`).catch(() => []),
     ])
-      .then(([b, r]) => {
+      .then(([b, r, h]) => {
         if (!alive) return;
         setBudgets(Array.isArray(b) ? b : b.results || []);
         setReqs(Array.isArray(r) ? r : r.results || []);
+        setCosts(Array.isArray(h) ? h : h.results || []);
       })
-      .catch(() => { if (alive) { setBudgets([]); setReqs([]); } })
+      .catch(() => { if (alive) { setBudgets([]); setReqs([]); setCosts([]); } })
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
   }, [scopeQuery]);
@@ -50,17 +64,21 @@ export default function BudgetDetails({ openBudgetModal }) {
     Promise.all([
       getRequest(`/budgets/${scopeQuery}`),
       getRequest(`/extra-funds/${scopeQuery}`),
+      getRequest(`/cost-history/${scopeQuery}`).catch(() => []),
     ])
-      .then(([b, r]) => {
+      .then(([b, r, h]) => {
         setBudgets(Array.isArray(b) ? b : b.results || []);
         setReqs(Array.isArray(r) ? r : r.results || []);
+        setCosts(Array.isArray(h) ? h : h.results || []);
       })
-      .catch(() => { setBudgets([]); setReqs([]); });
+      .catch(() => { setBudgets([]); setReqs([]); setCosts([]); });
   };
 
   const mayExpense = canLogExpense(role);     // Admin / Manager
   const mayRequest = canRequestFunds(role);   // + Department Head
   const mayApprove = canApproveFunds(role);   // Admin / Manager
+  // Post-creation baseline budget (backend: Admin / Manager / Department Head).
+  const mayAddBudget = ['Admin', 'Manager', 'Department Head'].includes(role);
   const level = accessLevel('budget', role);
 
   const hasBudget = budgets.length > 0;
@@ -95,7 +113,7 @@ export default function BudgetDetails({ openBudgetModal }) {
     return [...map.values()];
   }, [budgets]);
 
-  const rows = histFilter === 'All' ? allExpenses : allExpenses.filter((x) => x.category === histFilter);
+  const rows = histFilter === 'All' ? costs : costs.filter((x) => x.event_type === histFilter);
 
   const resolveReq = async (id, decision) => {
     setBusyId(id);
@@ -110,8 +128,65 @@ export default function BudgetDetails({ openBudgetModal }) {
     }
   };
 
-  const primaryBudgetId = budgets.length === 1 ? budgets[0].id : null;
+  // ---- add a baseline budget after project creation ----------------------
+  const [addBudgetOpen, setAddBudgetOpen] = useState(false);
+  const [budgetTotal, setBudgetTotal] = useState('');
+  const [budgetCont, setBudgetCont] = useState('');
+  const [budgetSaving, setBudgetSaving] = useState(false);
+  // With no single active project (e.g. Admin on "All Projects"), the form
+  // needs an explicit target — loaded from the same Project Switcher scope.
+  const [pickProjects, setPickProjects] = useState([]);
+  const [pickProjectId, setPickProjectId] = useState('');
 
+  useEffect(() => {
+    if (!addBudgetOpen || activeProject?.id) { setPickProjects([]); setPickProjectId(''); return; }
+    let alive = true;
+    getRequest('/my-projects/')
+      .then((j) => {
+        if (!alive) return;
+        setPickProjects((j && j.projects) || []);
+      })
+      .catch(() => { if (alive) setPickProjects([]); });
+    return () => { alive = false; };
+  }, [addBudgetOpen, activeProject?.id]);
+
+  // One budget per project (backend 400 on duplicates) — only offer projects
+  // that don't already have one in the current scope.
+  const pickable = useMemo(() => {
+    const withBudget = new Set(budgets.map((b) => b.project_code));
+    return pickProjects.filter((p) => !withBudget.has(p.project_code));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pickProjects, budgets]);
+
+  // Keep the selection valid as data arrives (or a budget is added).
+  useEffect(() => {
+    if (activeProject?.id || !addBudgetOpen) return;
+    if (!pickable.some((p) => p.id === pickProjectId)) {
+      setPickProjectId(pickable.length ? pickable[0].id : '');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pickable, activeProject?.id, addBudgetOpen]);
+
+  const targetProjectId = activeProject?.id || pickProjectId;
+
+  const addBudget = async () => {
+    if (!targetProjectId || !(Number(budgetTotal) > 0)) return;
+    setBudgetSaving(true);
+    try {
+      await postRequest(`/projects/${targetProjectId}/budget/`, {
+        total_amount: Number(budgetTotal).toFixed(2),
+        contingency_amount: Number(budgetCont || 0).toFixed(2),
+        currency: 'INR',
+      });
+      setAddBudgetOpen(false); setBudgetTotal(''); setBudgetCont('');
+      showToast('Baseline budget added.', 'success');
+      load();
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : 'Could not add the budget', 'error');
+    } finally { setBudgetSaving(false); }
+  };
+
+  const primaryBudgetId = budgets.length === 1 ? budgets[0].id : null;
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -159,6 +234,16 @@ export default function BudgetDetails({ openBudgetModal }) {
               + Log Expense
             </button>
           )}
+          {mayAddBudget && !(activeProject && hasBudget) && (
+            <button
+              type="button"
+              onClick={() => setAddBudgetOpen((v) => !v)}
+              title="Add a baseline budget for this project (Admin / Manager / Department Head)"
+              className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#37353E] text-white hover:bg-[#2C2A33] shadow-xs"
+            >
+              {addBudgetOpen ? 'Close' : '+ Add Budget'}
+            </button>
+          )}
           {!mayRequest && !mayExpense && (
             <span className="px-3 py-2 rounded-xl text-xs font-semibold bg-[#D3DAD9]/50 text-[#44444E]">
               {level === 'Summary' ? 'Summary view — reporting only' : `${level} access`}
@@ -167,10 +252,56 @@ export default function BudgetDetails({ openBudgetModal }) {
         </div>
       </div>
 
+      {addBudgetOpen && (
+        <div className="bg-white rounded-2xl border border-[#37353E]/15 p-4 shadow-sm space-y-2.5">
+          <p className="text-[11px] font-bold uppercase tracking-wider text-[#44444E]">
+            Add baseline budget — {activeProject?.project_code || pickable.find((p) => p.id === pickProjectId)?.project_code || 'select a project'}
+          </p>
+          <div className={`grid grid-cols-1 gap-2 ${activeProject?.id ? 'sm:grid-cols-3' : 'sm:grid-cols-4'}`}>
+            {!activeProject?.id && (
+              <select
+                value={pickProjectId}
+                onChange={(e) => setPickProjectId(e.target.value)}
+                title="Project that receives this budget"
+                className="rounded-xl border border-[#37353E]/15 px-3 py-2 text-xs text-[#37353E] bg-white focus:outline-none focus:ring-2 focus:ring-[#715A5A]/30"
+              >
+                {pickable.map((p) => (
+                  <option key={p.id} value={p.id}>{p.project_code} · {p.name}</option>
+                ))}
+                {!pickable.length && <option value="">Every project in scope already has a budget</option>}
+              </select>
+            )}
+            <input
+              type="number" min="0" step="0.01" value={budgetTotal}
+              onChange={(e) => setBudgetTotal(e.target.value)}
+              placeholder="Total amount (₹ INR)"
+              className="rounded-xl border border-[#37353E]/15 px-3 py-2 text-xs text-[#37353E] focus:outline-none focus:ring-2 focus:ring-[#715A5A]/30"
+            />
+            <input
+              type="number" min="0" step="0.01" value={budgetCont}
+              onChange={(e) => setBudgetCont(e.target.value)}
+              placeholder="Contingency (₹ INR)"
+              className="rounded-xl border border-[#37353E]/15 px-3 py-2 text-xs text-[#37353E] focus:outline-none focus:ring-2 focus:ring-[#715A5A]/30"
+            />
+            <button
+              type="button" onClick={addBudget}
+              disabled={budgetSaving || !targetProjectId || !(Number(budgetTotal) > 0)}
+              className="px-3 py-2 rounded-xl text-xs font-semibold bg-[#715A5A] hover:bg-[#5E4A4A] text-white disabled:opacity-50"
+            >
+              {budgetSaving ? 'Saving…' : 'Save budget (₹ INR)'}
+            </button>
+          </div>
+          <p className="text-[10px] text-[#44444E]">
+            Recorded in cost history as “Budget Created” with your account and timestamp.
+          </p>
+        </div>
+      )}
+
       {!hasBudget && !loading && (
         <p className={EMPTY}>
-          No budget has been created for this scope yet — an Admin or Manager sets the baseline budget
-          when creating a project (step 3 of the wizard).
+          No budget has been created for this scope yet —{mayAddBudget
+            ? ' use “+ Add Budget” above to record the baseline now, or set it in step 3 of the project wizard.'
+            : ' an Admin, Manager or Department Head sets the baseline budget.'}
         </p>
       )}
 
@@ -349,43 +480,45 @@ export default function BudgetDetails({ openBudgetModal }) {
                     histFilter === p ? 'font-bold bg-[#37353E] text-white' : 'font-semibold bg-[#D3DAD9]/50 text-[#37353E]'
                   }`}
                 >
-                  {p === 'Infrastructure' ? 'Infra' : p === 'Software License' ? 'Licence' : p}
+                  {p}
                 </button>
               ))}
             </div>
           </div>
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse min-w-[480px]">
+            <table className="w-full text-left border-collapse min-w-[560px]">
               <thead>
                 <tr className="bg-[#37353E] text-white text-[11px] uppercase tracking-wider">
-                  <th className="py-2.5 px-4">Date</th>
-                  <th className="py-2.5 px-3">Entry</th>
-                  <th className="py-2.5 px-3">Dept</th>
+                  <th className="py-2.5 px-4">Date &amp; Time</th>
+                  <th className="py-2.5 px-3">Event</th>
+                  <th className="py-2.5 px-3">By</th>
                   <th className="py-2.5 px-4 text-right">Amount</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#D3DAD9]/70 text-xs">
                 {rows.map((h) => (
                   <tr key={h.id} className="hover:bg-[#D3DAD9]/20">
-                    <td className="py-2.5 px-4 text-[#44444E]">
-                      {h.incurred_date ? new Date(h.incurred_date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '—'}
+                    <td className="py-2.5 px-4 text-[#44444E] whitespace-nowrap">
+                      {fmtStamp(h.recorded_at)}
                     </td>
                     <td className="py-2.5 px-3 font-semibold text-[#37353E]">
-                      {h.description || h.category}
+                      {h.event_type}
                       <div className="font-normal text-[10px] text-[#44444E]">
-                        {h.project_code} · {h.logged_by_name || 'Unknown'}
+                        {h.project_code}{h.notes ? ` · ${h.notes}` : ''}
                       </div>
                     </td>
-                    <td className="py-2.5 px-3 text-[#44444E]">{h.department_name || '—'}</td>
+                    <td className="py-2.5 px-3 text-[#44444E]">{h.actor_name || '—'}</td>
                     <td className="py-2.5 px-4 text-right font-bold text-[#37353E]">
-                      -{fmtUSD(Number(h.amount))}
+                      {h.event_type === 'Expense Logged' ? '−' : h.event_type === 'Extra Funds Approved' ? '+' : ''}
+                      {fmtUSD(Number(h.amount || 0))}{' '}
+                      <span className="text-[10px] font-semibold text-[#44444E]">{h.currency || 'INR'}</span>
                     </td>
                   </tr>
                 ))}
                 {!rows.length && (
                   <tr>
                     <td colSpan={4} className="py-6 text-center text-[#44444E]">
-                      {loading ? 'Loading…' : 'No entries in this category.'}
+                      {loading ? 'Loading…' : 'No cost-history entries yet.'}
                     </td>
                   </tr>
                 )}

@@ -103,7 +103,7 @@ export const canApproveFunds = (role) => ['Oversight', 'Manage'].includes(access
 /** Admin Modules tab visibility. Client = 'No' (page blocked upstream). */
 export function adminTabs(role) {
   const level = accessLevel('admin', role);
-  if (level === 'Full') return ['users', 'roles', 'departments', 'designations', 'audit', 'settings'];
+  if (level === 'Full') return ['user-access', 'users', 'roles', 'departments', 'designations', 'audit', 'settings'];
   // 'View Depts only' / 'Limited Dept View'
   return ['departments'];
 }

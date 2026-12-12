@@ -9,8 +9,40 @@ import { getStoredUser, storeSession, clearSession, loginRequest, logoutRequest,
 const AppCtx = createContext(null);
 export const useApp = () => useContext(AppCtx);
 
+// =========================================================
+// Lightweight path router (no react-router dependency).
+// Deep links: /tasks/:taskId, /team/:employeeId,
+// /admin/user-access, /project, /budget, /reports, ...
+// =========================================================
+const ROUTE_FOR = (page, id) => {
+  switch (page) {
+    case 'task': return id ? `/tasks/${id}` : '/tasks';
+    case 'team': return id ? `/team/${id}` : '/team';
+    case 'project': return '/project';
+    case 'budget': return '/budget';
+    case 'reports': return '/reports';
+    case 'notifications': return '/notifications';
+    case 'admin': return id === 'user-access' ? '/admin/user-access' : '/admin';
+    default: return '/';
+  }
+};
+
+const parsePath = (path) => {
+  const clean = (path || '/').split('?')[0].replace(/\/+$/, '') || '/';
+  const parts = clean.split('/').filter(Boolean);
+  if (!parts.length) return { page: 'dashboard', detail: null };
+  const [head, tail] = parts;
+  if (head === 'tasks' || head === 'task') return { page: 'task', detail: tail || null };
+  if (head === 'team') return { page: 'team', detail: tail || null };
+  if (head === 'admin') return { page: 'admin', detail: tail === 'user-access' ? 'user-access' : null };
+  const known = ['project', 'budget', 'reports', 'notifications', 'dashboard'];
+  return { page: known.includes(head) ? head : 'dashboard', detail: null };
+};
+
 export function AppProvider({ children }) {
-  const [page, setPage] = useState('dashboard');
+  const initialRoute = typeof window !== 'undefined' ? parsePath(window.location.pathname) : { page: 'dashboard', detail: null };
+  const [page, setPage] = useState(initialRoute.page);
+  const [detail, setDetail] = useState(initialRoute.detail); // taskId | employeeId | 'user-access' | null
   const [toast, setToast] = useState(null);
   const timer = useRef(null);
 
@@ -87,9 +119,37 @@ export function AppProvider({ children }) {
     timer.current = setTimeout(() => setToast(null), 2400);
   }, []);
 
-  const navigate = useCallback((p) => {
+  // navigate('task') · navigate('team', employeeId) ·
+  // navigate({ page: 'admin', id: 'user-access' }) · navigate('/budget')
+  const navigate = useCallback((target, id) => {
+    let p; let d;
+    if (target && typeof target === 'object') {
+      p = target.page; d = target.id ?? null;
+    } else if (typeof target === 'string' && target.startsWith('/')) {
+      const parsed = parsePath(target);
+      p = parsed.page; d = parsed.detail;
+    } else {
+      p = target; d = id ?? null;
+    }
+    if (!p) return;
     setPage(p);
+    setDetail(d);
+    const path = ROUTE_FOR(p, d);
+    if (window.location.pathname !== path) {
+      try { window.history.pushState({ page: p, detail: d }, '', path); } catch { /* file:// etc. */ }
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  // Browser back / forward
+  useEffect(() => {
+    const onPop = () => {
+      const r = parsePath(window.location.pathname);
+      setPage(r.page);
+      setDetail(r.detail);
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
   }, []);
 
   const activeProject = myProjects.find((p) => p.id === activeProjectId) || null;
@@ -97,7 +157,7 @@ export function AppProvider({ children }) {
   return (
     <AppCtx.Provider
       value={{
-        page, setPage, navigate, role, user, login, logout, authReady, showToast,
+        page, setPage, detail, navigate, role, user, login, logout, authReady, showToast,
         myProjects, activeProjectId, setActiveProject, activeProject,
         workload, refreshProjects,
         projectWizardOpen, openProjectWizard, closeProjectWizard,

@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Search, Copy, Users, AlertTriangle, Loader2 } from 'lucide-react';
+import { Search, Copy, Users, AlertTriangle, Loader2, ChevronLeft, CalendarCheck2, LogIn, LogOut, ListTodo } from 'lucide-react';
 import { useApp, ProgressBar, copyText } from '../ui';
 import { workloadLabel } from '../data';
 import { canManageTeam, accessLevel, accessTone } from '../access';
-import { getRequest, patchRequest, ApiError } from '../api';
+import { getRequest, postRequest, patchRequest, ApiError } from '../api';
 
 const AVAIL_PILLS = ['All', 'Available', 'Busy', 'On Leave'];
 const AVAIL_TONE = {
@@ -15,8 +15,14 @@ const AVAIL_TONE = {
 const initials = (name = '') =>
   name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?';
 
-export default function TeamDetails() {
-  const { role, showToast, activeProject } = useApp();
+export default function TeamDetails({ employeeId }) {
+  // Deep link /team/:employeeId — full profile instead of the roster.
+  if (employeeId) return <EmployeeProfile employeeId={employeeId} />;
+  return <TeamRoster />;
+}
+
+function TeamRoster() {
+  const { role, showToast, activeProject, navigate, user } = useApp();
 
   // ---- live roster: real accounts from /api/users/ ------------------------
   const [members, setMembers] = useState([]);
@@ -36,7 +42,10 @@ export default function TeamDetails() {
   useEffect(() => {
     let alive = true;
     setLoadingUsers(true);
-    Promise.all([getRequest('/users/'), getRequest('/departments/')])
+    // GET /api/team/ - Clients are excluded; ?project_id= narrows to the
+    // teammates of the active project (Employees only see their own scope).
+    const teamQ = activeProject?.id ? `?project_id=${activeProject.id}` : '';
+    Promise.all([getRequest(`/team/${teamQ}`), getRequest('/departments/')])
       .then(([users, depts]) => {
         if (!alive) return;
         setMembers(Array.isArray(users) ? users : users.results || []);
@@ -45,7 +54,7 @@ export default function TeamDetails() {
       .catch(() => { if (alive) { setMembers([]); setDepartments([]); } })
       .finally(() => { if (alive) setLoadingUsers(false); });
     return () => { alive = false; };
-  }, []);
+  }, [activeProject?.id]);
 
   useEffect(() => {
     let alive = true;
@@ -75,6 +84,51 @@ export default function TeamDetails() {
 
   const canManage = canManageTeam(role); // false for Employee ('View')
   const level = accessLevel('team', role);
+  const isInternal = role !== 'Client';
+
+  // ---- self availability + attendance (accounts_attendance, UNIQUE user+date) ----
+  const [myAvail, setMyAvail] = useState(user?.availability || 'Available');
+  const [myRows, setMyRows] = useState([]);
+  const [dayBusy, setDayBusy] = useState(false);
+  const todayISO = new Date().toISOString().slice(0, 10);
+  const todayRow = myRows.find((r) => r.date === todayISO) || null;
+
+  useEffect(() => { setMyAvail(user?.availability || 'Available'); }, [user?.availability]);
+
+  useEffect(() => {
+    if (!isInternal) { setMyRows([]); return; }
+    getRequest('/accounts/me/attendance/')
+      .then((rows) => setMyRows(Array.isArray(rows) ? rows : rows.results || []))
+      .catch(() => { /* the card degrades to a plain check-in button */ });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [role, user?.id]);
+
+  // PATCH /api/accounts/me/status/ - my own availability flag.
+  const setAvailability = async (value) => {
+    const prev = myAvail;
+    setMyAvail(value);
+    try {
+      await patchRequest('/accounts/me/status/', { availability: value });
+      showToast(`You are now ${value}`);
+    } catch (err) {
+      setMyAvail(prev);
+      showToast(err instanceof ApiError ? err.message : 'Could not update availability');
+    }
+  };
+
+  // POST /api/accounts/me/attendance/ - today's check-in / check-out.
+  const markAttendance = async (action) => {
+    setDayBusy(true);
+    try {
+      const row = await postRequest('/accounts/me/attendance/', { action, status: 'Present' });
+      setMyRows((rows) => [row, ...rows.filter((r) => r.date !== row.date)]);
+      showToast(action === 'out' ? 'Checked out for today' : 'Checked in for today');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : 'Could not record attendance');
+    } finally {
+      setDayBusy(false);
+    }
+  };
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -128,6 +182,54 @@ export default function TeamDetails() {
           </div>
         ))}
       </section>
+
+      {/* My availability + attendance (internal roles) */}
+      {isInternal && (
+        <section className="bg-white rounded-2xl border border-[#37353E]/15 shadow-sm p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h3 className="text-sm font-bold text-[#37353E] flex items-center gap-2">
+              <CalendarCheck2 className="w-4 h-4 text-[#715A5A]" /> My Day
+            </h3>
+            <p className="text-[11px] text-[#44444E]">
+              {todayRow
+                ? `Checked in ${todayRow.check_in_time ? new Date(todayRow.check_in_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}`
+                  + (todayRow.check_out_time
+                    ? ` · out ${new Date(todayRow.check_out_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                    : ' · not checked out yet')
+                : 'No attendance recorded for today yet.'}
+              {todayRow?.notes ? ` · ${todayRow.notes}` : ''}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={myAvail}
+              onChange={(e) => setAvailability(e.target.value)}
+              title="My availability (PATCH /api/accounts/me/status/)"
+              className={`rounded-full border px-3 py-1.5 text-xs font-bold bg-white text-[#37353E] ${AVAIL_TONE[myAvail] || 'border-[#37353E]/15'}`}
+            >
+              <option>Available</option><option>Busy</option><option>On Leave</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => markAttendance('in')}
+              disabled={dayBusy || !!todayRow?.check_in_time}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-[#715A5A] text-white hover:bg-[#5E4A4A] disabled:opacity-50"
+              title={todayRow?.check_in_time ? 'Already checked in today' : 'Record check-in'}
+            >
+              {dayBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <LogIn className="w-3.5 h-3.5" />} Check in
+            </button>
+            <button
+              type="button"
+              onClick={() => markAttendance('out')}
+              disabled={dayBusy || !todayRow?.check_in_time || !!todayRow?.check_out_time}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-white border border-[#37353E]/20 text-[#37353E] hover:bg-[#D3DAD9]/40 disabled:opacity-50"
+              title={todayRow?.check_out_time ? 'Already checked out today' : 'Record check-out'}
+            >
+              <LogOut className="w-3.5 h-3.5" /> Check out
+            </button>
+          </div>
+        </section>
+      )}
 
       {/* Live allocations for the active project (Project Switcher aware) */}
       <section className="bg-white rounded-2xl border border-[#37353E]/15 shadow-sm p-5 space-y-3">
@@ -267,9 +369,16 @@ export default function TeamDetails() {
                           {initials(m.full_name)}
                         </div>
                         <div className="min-w-0">
-                          <p className="text-sm font-bold text-[#37353E] truncate">{m.full_name}</p>
+                          <button
+                            type="button"
+                            onClick={() => navigate('team', m.id)}
+                            title={`Open ${m.full_name}'s profile`}
+                            className="text-sm font-bold text-[#37353E] truncate hover:text-[#715A5A] hover:underline block text-left"
+                          >
+                            {m.full_name}
+                          </button>
                           <span className="font-mono text-[10px] font-bold bg-[#D3DAD9]/60 text-[#37353E] px-1.5 py-0.5 rounded">
-                            {m.employee_code || '—'}
+                            {m.employee_code || '-'}
                           </span>
                         </div>
                       </div>
@@ -354,8 +463,15 @@ export default function TeamDetails() {
                     return (
                       <tr key={m.id} className="hover:bg-[#D3DAD9]/20">
                         <td className="py-3 px-4 font-bold text-[#37353E]">
-                          {m.full_name}
-                          <div className="font-normal text-[11px] text-[#44444E]">{m.designation || '—'}</div>
+                          <button
+                            type="button"
+                            onClick={() => navigate('team', m.id)}
+                            className="hover:text-[#715A5A] hover:underline text-left"
+                            title={`Open ${m.full_name}'s profile`}
+                          >
+                            {m.full_name}
+                          </button>
+                          <div className="font-normal text-[11px] text-[#44444E]">{m.designation || '-'}</div>
                         </td>
                         <td className="py-3 px-3 font-mono font-semibold">{m.employee_code || '—'}</td>
                         <td className="py-3 px-3">
@@ -394,6 +510,236 @@ export default function TeamDetails() {
           )}
         </>
       )}
+    </div>
+  );
+}
+
+// =========================================================
+// /team/:employeeId - one employee's profile.
+// ID / department / designation / role / availability +
+// attendance, their tasks (clickable -> /tasks/:taskId),
+// workload % from live allocations and performance % from
+// real task counts (never a hardcoded figure).
+// =========================================================
+const TASK_TONE = {
+  'To Do': 'bg-slate-100 text-slate-700 border-slate-200',
+  'In Progress': 'bg-blue-50 text-blue-700 border-blue-200',
+  'In Review': 'bg-amber-50 text-amber-700 border-amber-200',
+  Completed: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  Blocked: 'bg-rose-50 text-rose-700 border-rose-200',
+};
+
+function EmployeeProfile({ employeeId }) {
+  const { navigate, showToast } = useApp();
+  const [emp, setEmp] = useState(null);
+  const [tasks, setTasks] = useState([]);
+  const [allocs, setAllocs] = useState([]);
+  const [att, setAtt] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [missing, setMissing] = useState('');
+
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    setMissing('');
+    Promise.all([
+      getRequest(`/users/${employeeId}/`),
+      getRequest(`/tasks/?assignee=${employeeId}`).catch(() => []),
+      getRequest(`/allocations/?user=${employeeId}`).catch(() => []),
+      getRequest(`/attendance/?user=${employeeId}`).catch(() => []),
+    ])
+      .then(([u, t, a, h]) => {
+        if (!alive) return;
+        setEmp(u);
+        setTasks(Array.isArray(t) ? t : t.results || []);
+        setAllocs(Array.isArray(a) ? a : a.results || []);
+        setAtt(Array.isArray(h) ? h : h.results || []);
+      })
+      .catch((err) => { if (alive) setMissing(err?.message || 'That employee could not be loaded.'); })
+      .finally(() => { if (alive) setLoading(false); });
+    return () => { alive = false; };
+  }, [employeeId]);
+
+  if (loading) {
+    return (
+      <p className="flex items-center gap-2 text-xs text-[#44444E] py-6">
+        <Loader2 className="w-4 h-4 animate-spin text-[#715A5A]" /> Loading employee profile.
+      </p>
+    );
+  }
+
+  if (missing || !emp) {
+    return (
+      <div className="bg-white rounded-2xl border border-[#37353E]/15 p-8 text-center space-y-3">
+        <AlertTriangle className="w-6 h-6 mx-auto text-amber-500" />
+        <p className="text-sm font-bold text-[#37353E]">{missing || 'Employee not found.'}</p>
+        <button
+          type="button" onClick={() => navigate('team')}
+          className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#37353E] text-white"
+        >
+          Back to Team
+        </button>
+      </div>
+    );
+  }
+
+  const workload = Math.min(100, allocs.reduce((s, a) => s + Number(a.workload_pct || 0), 0));
+  const perf = emp.performance_pct || 0;
+  const completed = emp.tasks_completed || 0;
+  const assigned = emp.tasks_assigned || tasks.length;
+
+  return (
+    <div className="space-y-5">
+      <button
+        type="button" onClick={() => navigate('team')}
+        className="inline-flex items-center gap-1.5 text-xs font-bold text-[#715A5A] hover:underline"
+      >
+        <ChevronLeft className="w-4 h-4" /> Back to Team
+      </button>
+
+      {/* Identity */}
+      <section className="bg-white rounded-2xl border border-[#37353E]/15 shadow-sm p-5 flex flex-wrap items-start justify-between gap-4">
+        <div className="flex items-center gap-4 min-w-0">
+          <div className="w-14 h-14 rounded-full bg-[#37353E] text-white text-base font-bold flex items-center justify-center shrink-0">
+            {initials(emp.full_name)}
+          </div>
+          <div className="min-w-0">
+            <h2 className="text-lg font-bold text-[#37353E] truncate">{emp.full_name}</h2>
+            <p className="text-xs text-[#44444E]">{emp.designation || 'No designation'}</p>
+            <div className="flex flex-wrap items-center gap-1.5 mt-2 text-[11px]">
+              <span className="px-2 py-0.5 rounded-full font-mono font-bold bg-[#D3DAD9]/60 text-[#37353E]">
+                {emp.employee_code || '-'}
+              </span>
+              <span className="px-2 py-0.5 rounded-full font-semibold bg-[#715A5A]/10 text-[#715A5A]">
+                {emp.role_name || emp.role}
+              </span>
+              <span className="px-2 py-0.5 rounded-full font-semibold bg-white border border-[#37353E]/15 text-[#44444E]">
+                {emp.department_name || 'No department'}
+              </span>
+              <span className={`px-2 py-0.5 rounded-full font-bold border ${AVAIL_TONE[emp.availability] || 'border-[#37353E]/15 text-[#37353E]'}`}>
+                {emp.availability || 'Unknown'}
+              </span>
+              <span className={`px-2 py-0.5 rounded-full font-bold ${emp.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
+                {emp.is_active ? 'Active' : 'Disabled'}
+              </span>
+            </div>
+          </div>
+        </div>
+        <div className="text-right">
+          <a href={`mailto:${emp.email}`} className="text-xs font-semibold text-[#715A5A] hover:underline break-all">
+            {emp.email}
+          </a>
+          {emp.last_seen_at && (
+            <p className="text-[11px] text-[#44444E] mt-1">
+              Last seen {new Date(emp.last_seen_at).toLocaleString()}
+            </p>
+          )}
+        </div>
+      </section>
+
+      {/* KPIs */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white rounded-2xl border border-[#37353E]/15 p-4 shadow-sm">
+          <p className="text-[11px] font-semibold text-[#44444E]">Assigned Tasks</p>
+          <p className="text-2xl font-bold text-[#37353E] mt-1">{assigned}</p>
+        </div>
+        <div className="bg-white rounded-2xl border border-[#37353E]/15 p-4 shadow-sm">
+          <p className="text-[11px] font-semibold text-[#44444E]">Completed</p>
+          <p className="text-2xl font-bold text-emerald-600 mt-1">{completed}</p>
+        </div>
+        <div className="bg-white rounded-2xl border border-[#37353E]/15 p-4 shadow-sm space-y-2">
+          <div className="flex justify-between">
+            <p className="text-[11px] font-semibold text-[#44444E]">Workload</p>
+            <strong className="text-xs text-[#37353E]">{workload}% · {workloadLabel(workload)}</strong>
+          </div>
+          <ProgressBar pct={workload} color={workload > 100 ? '#e11d48' : '#44444E'} h="h-2" />
+        </div>
+        <div className="bg-white rounded-2xl border border-[#37353E]/15 p-4 shadow-sm space-y-2">
+          <div className="flex justify-between">
+            <p className="text-[11px] font-semibold text-[#44444E]">Performance</p>
+            <strong className="text-xs text-[#715A5A]">{perf}% · {completed}/{assigned}</strong>
+          </div>
+          <ProgressBar pct={perf} h="h-2" />
+        </div>
+      </section>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+        {/* Tasks (clickable) */}
+        <section className="bg-white rounded-2xl border border-[#37353E]/15 shadow-sm p-5 space-y-3">
+          <h3 className="text-sm font-bold text-[#37353E] flex items-center gap-2">
+            <ListTodo className="w-4 h-4 text-[#715A5A]" /> Tasks ({tasks.length})
+          </h3>
+          {tasks.length ? (
+            <ul className="space-y-2">
+              {tasks.map((t) => (
+                <li key={t.id}>
+                  <button
+                    type="button"
+                    onClick={() => navigate('task', t.id)}
+                    className="w-full flex items-center justify-between gap-3 p-3 rounded-xl border border-[#37353E]/12 hover:border-[#715A5A]/40 hover:bg-[#715A5A]/5 text-left transition-all"
+                    title="Open task details"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-[#37353E] truncate">{t.title}</p>
+                      <p className="text-[10px] text-[#44444E] font-mono">{t.task_code} · {t.project_code}</p>
+                    </div>
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0 ${TASK_TONE[t.status] || 'bg-slate-100 text-slate-600 border-slate-200'}`}>
+                      {t.status}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-xs text-[#44444E] bg-[#D3DAD9]/25 border border-[#37353E]/10 rounded-xl px-3.5 py-4">
+              No tasks are assigned to this employee yet.
+            </p>
+          )}
+        </section>
+
+        {/* Attendance */}
+        <section className="bg-white rounded-2xl border border-[#37353E]/15 shadow-sm p-5 space-y-3">
+          <h3 className="text-sm font-bold text-[#37353E] flex items-center gap-2">
+            <CalendarCheck2 className="w-4 h-4 text-[#715A5A]" /> Attendance ({att.length})
+          </h3>
+          {att.length ? (
+            <ul className="space-y-2 text-xs">
+              {att.slice(0, 12).map((r) => (
+                <li key={r.id} className="flex items-center justify-between gap-3 p-2.5 rounded-xl border border-[#37353E]/12 bg-[#D3DAD9]/15">
+                  <div>
+                    <p className="font-bold text-[#37353E]">{r.date}</p>
+                    <p className="text-[10px] text-[#44444E]">
+                      In {r.check_in_time ? new Date(r.check_in_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}
+                      {' · '}Out {r.check_out_time ? new Date(r.check_out_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}
+                    </p>
+                  </div>
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                    r.status === 'Present' ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : r.status === 'On Leave' ? 'bg-rose-50 text-rose-700 border-rose-200'
+                        : 'bg-amber-50 text-amber-700 border-amber-200'}`}>
+                    {r.status}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-xs text-[#44444E] bg-[#D3DAD9]/25 border border-[#37353E]/10 rounded-xl px-3.5 py-4">
+              No attendance recorded yet - rows appear as this employee checks in.
+            </p>
+          )}
+          {allocs.length > 0 && (
+            <div className="pt-2 border-t border-[#D3DAD9]/70 space-y-1.5">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#44444E]">Allocations</p>
+              {allocs.map((a) => (
+                <div key={a.id} className="flex items-center justify-between text-[11px]">
+                  <span className="text-[#37353E] font-semibold truncate">{a.project_code} · {a.project_role}</span>
+                  <span className="text-[#44444E] shrink-0 ml-2">{a.workload_pct}% · {a.allocated_from} → {a.allocated_to}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
     </div>
   );
 }

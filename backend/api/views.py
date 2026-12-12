@@ -198,6 +198,85 @@ class LogoutView(APIView):
         return Response({'detail': 'Signed out.'})
 
 
+class MeStatusView(APIView):
+    """PATCH /api/accounts/me/status/ — self availability flag (A: live part).
+
+    Persists accounts_user.availability; attendance rows are recorded
+    separately through /api/accounts/me/attendance/.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request):
+        value = request.data.get('availability')
+        if value not in dict(User.AVAILABILITY_CHOICES):
+            return Response(
+                {'availability': [f'Choose one of: {", ".join(v for v, _ in User.AVAILABILITY_CHOICES)}.']},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        request.user.availability = value
+        request.user.save(update_fields=['availability'])
+        return Response({'id': str(request.user.id), 'availability': request.user.availability})
+
+
+class MeAttendanceView(APIView):
+    """GET/POST /api/accounts/me/attendance/ — today's self check-in/out log.
+
+    POST body: {status?, notes?, action: 'in'|'out'} — upserts the row for
+    today (UNIQUE user+date) and stamps check_in_time / check_out_time.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        rows = Attendance.objects.filter(user=request.user).order_by('-date')[:60]
+        return Response(s.AttendanceSerializer(rows, many=True).data)
+
+    def post(self, request):
+        from django.utils import timezone
+
+        today = timezone.localdate()
+        action = str(request.data.get('action') or 'in').lower()
+        status_value = request.data.get('status') or Attendance.Status.PRESENT
+        if status_value not in dict(Attendance.Status.choices):
+            return Response(
+                {'status': [f'Choose one of: {", ".join(v for v, _ in Attendance.Status.choices)}.']},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        notes = str(request.data.get('notes') or '').strip() or None
+
+        row, created = Attendance.objects.get_or_create(
+            user=request.user, date=today,
+            defaults={'status': status_value, 'notes': notes},
+        )
+        now = timezone.now()
+        if action == 'out':
+            if row.check_out_time:
+                return Response({'detail': 'You already checked out today.'},
+                                status=status.HTTP_400_BAD_REQUEST)
+            row.check_out_time = now
+            update_fields = ['check_out_time']
+        else:
+            if row.check_in_time is None and not created:
+                row.check_in_time = now
+                update_fields = ['check_in_time']
+            elif created and row.check_in_time is None:
+                row.check_in_time = now
+                update_fields = ['check_in_time']
+            else:
+                update_fields = []
+            if status_value != row.status:
+                row.status = status_value
+                update_fields.append('status')
+            if notes is not None and notes != row.notes:
+                row.notes = notes
+                update_fields.append('notes')
+        if update_fields:
+            row.save(update_fields=update_fields)
+        return Response(s.AttendanceSerializer(row).data,
+                        status=status.HTTP_200_OK if not created else status.HTTP_201_CREATED)
+
+
 class MyProjectsView(APIView):
     """GET → the signed-in user's project scope + combined workload.
 
@@ -741,7 +820,7 @@ class TaskViewSet(viewsets.ModelViewSet):
                 'Task status updated',
                 f'{task.task_code} — {task.title} moved from {old_status} to {new_status}.',
                 project=task.project,
-                link_url='/task',
+                link_url=f'/tasks/{task.id}',
                 category=Notification.Category.TASK,
             )
             log_task_activity(task, user, 'status_changed', f'{old_status} -> {new_status}')
@@ -788,7 +867,7 @@ class TaskViewSet(viewsets.ModelViewSet):
             f'{actor_name} commented on {task.task_code} — {task.title}: '
             f'{comment.body[:140]}',
             project=task.project,
-            link_url='/task',
+            link_url=f'/tasks/{task.id}',
             category=Notification.Category.TASK,
         )
         log_task_activity(task, request.user, 'comment_posted', comment.body[:200])
@@ -827,7 +906,7 @@ class TaskViewSet(viewsets.ModelViewSet):
             f'{task.task_code} — {task.title} was marked Completed '
             f'(commit {report.git_commit_id}).',
             project=task.project,
-            link_url='/task',
+            link_url=f'/tasks/{task.id}',
             category=Notification.Category.TASK,
         )
 
@@ -862,7 +941,7 @@ class TaskViewSet(viewsets.ModelViewSet):
             f'{task.task_code} — {task.title} due date moved from '
             f'{old_date or "unset"} to {new_date}.',
             project=task.project,
-            link_url='/task',
+            link_url=f'/tasks/{task.id}',
             category=Notification.Category.TASK,
         )
         return Response(s.TaskSerializer(task).data)
@@ -915,7 +994,7 @@ class TaskViewSet(viewsets.ModelViewSet):
         actor_name = request.user.full_name if request.user.is_authenticated else 'Someone'
         log_task_activity(task, request.user, 'transferred', f'From {old_assignee.full_name if old_assignee else "Unassigned"} to {new_assignee.full_name} by {actor_name}')
         recipients = [r for r in [old_assignee.id if old_assignee else None, new_assignee.id, task.project.manager_id] if r and r != getattr(request.user,'id',None)]
-        notify(recipients, 'Task transferred', f'{task.task_code} - {task.title} was transferred to {new_assignee.full_name}.', project=task.project, link_url='/task', category=Notification.Category.TASK)
+        notify(recipients, 'Task transferred', f'{task.task_code} - {task.title} was transferred to {new_assignee.full_name}.', project=task.project, link_url=f'/tasks/{task.id}', category=Notification.Category.TASK)
         return Response(s.TaskSerializer(task).data)
 
     # �� GET /api/tasks/<id>/activity/ - DB-backed activity history ����������
@@ -1152,3 +1231,656 @@ class SavedReportViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = SavedReport.objects.select_related('project', 'generated_by')
     serializer_class = s.SavedReportSerializer
     permission_classes = PERMISSION
+
+
+# ── Accounts: attendance history + inline client creation ────────────────
+class AttendanceViewSet(viewsets.ReadOnlyModelViewSet):
+    """GET /api/attendance/ — own log for internal roles; Admin/Manager/Dept
+    Head may pass ?user=<id> to inspect someone else's log."""
+
+    queryset = Attendance.objects.select_related('user')
+    serializer_class = s.AttendanceSerializer
+    permission_classes = PERMISSION
+    http_method_names = ['get', 'head', 'options']
+
+    def get_queryset(self):
+        user = self.request.user
+        qs = Attendance.objects.select_related('user')
+        role = role_name(user)
+        target = self.request.query_params.get('user')
+        if role in ('Admin', 'Manager', 'Department Head') and target:
+            qs = qs.filter(user_id=target)
+        else:
+            qs = qs.filter(user=user)
+        date_from = self.request.query_params.get('from')
+        if date_from:
+            qs = qs.filter(date__gte=_parse_date(date_from) or date_from)
+        return qs[:120]
+
+
+class NewClientView(APIView):
+    """POST /api/clients/ — inline "+ Add New Client" during project creation.
+
+    Creates the accounts_user (Client role) + accounts_clientprofile row.
+    Allowed for the roles that can create projects (Admin / Manager) plus
+    Department Head (who may also provision a client for their project).
+    """
+
+    permission_classes = PERMISSION
+
+    def post(self, request):
+        if role_name(request.user) not in ('Admin', 'Manager', 'Department Head'):
+            return Response({'detail': 'Your role cannot create client accounts.'},
+                            status=status.HTTP_403_FORBIDDEN)
+        serializer = s.NewClientInputSerializer(data=request.data, context={'request': request})
+        serializer.is_valid(raise_exception=True)
+        profile = serializer.save()
+        return Response(s.ClientProfileSerializer(profile).data, status=status.HTTP_201_CREATED)
+
+
+# ── Milestones & deliverables: direct edit vs change requests ────────────
+DIRECT_EDIT = ('Admin', 'Manager', 'Department Head')
+
+
+class ProjectMilestonesView(APIView):
+    """GET/POST /api/projects/<id>/milestones/ — direct create for
+    Admin / Project Manager / Department Head (C: direct path)."""
+
+    permission_classes = PERMISSION
+
+    def get(self, request, pk):
+        project = Project.objects.filter(pk=pk).first()
+        if project is None:
+            return Response({'detail': 'Project not found.'}, status=status.HTTP_404_NOT_FOUND)
+        scope = scoped_projects_for(request.user)
+        if scope is not None and not scope.filter(pk=project.pk).exists():
+            return Response({'detail': 'Not found.'}, status=status.HTTP_404_NOT_FOUND)
+        rows = project.milestones.all()
+        return Response(s.MilestoneSerializer(rows, many=True).data)
+
+    def post(self, request, pk):
+        if role_name(request.user) not in DIRECT_EDIT:
+            return Response(
+                {'detail': 'Your role cannot create milestones directly — submit a change request instead.'},
+                status=status.HTTP_403_FORBIDDEN)
+        project = Project.objects.filter(pk=pk).first()
+        if project is None:
+            return Response({'detail': 'Project not found.'}, status=status.HTTP_404_NOT_FOUND)
+        scope = scoped_projects_for(request.user)
+        if scope is not None and not scope.filter(pk=project.pk).exists():
+            return Response({'detail': 'Not found.'}, status=status.HTTP_404_NOT_FOUND)
+        data = {k: request.data.get(k) for k in ('title', 'description')}
+        data['project'] = project.id
+        data['description'] = data.get('description') or ''
+        if not (data.get('title') or '').strip():
+            return Response({'title': ['Milestone title is required.']}, status=status.HTTP_400_BAD_REQUEST)
+        data['title'] = data['title'].strip()
+        # due_date is NOT NULL on tasks_milestone - fall back to the project's
+        # target end date (or ~30 days out) so a blank picker cannot 400.
+        from datetime import timedelta
+        from django.utils import timezone
+
+        due = request.data.get('due_date')
+        data['due_date'] = due or project.target_end_date or (timezone.localdate() + timedelta(days=30))
+        serializer = s.MilestoneSerializer(data=data)
+        serializer.is_valid(raise_exception=True)
+        milestone = serializer.save()
+        notify([project.manager_id], 'Milestone created',
+               f'{project.project_code} — milestone "{milestone.title}" added.',
+               project=project, link_url='/project')
+        return Response(s.MilestoneSerializer(milestone).data, status=status.HTTP_201_CREATED)
+
+
+class ProjectMilestoneDetailView(APIView):
+    """PATCH/DELETE /api/projects/<id>/milestones/<mid>/ — direct edit."""
+
+    permission_classes = PERMISSION
+
+    def _get(self, request, pk, mid):
+        project = Project.objects.filter(pk=pk).first()
+        if project is None:
+            return None, Response({'detail': 'Project not found.'}, status=status.HTTP_404_NOT_FOUND)
+        scope = scoped_projects_for(request.user)
+        if scope is not None and not scope.filter(pk=project.pk).exists():
+            return None, Response({'detail': 'Not found.'}, status=status.HTTP_404_NOT_FOUND)
+        milestone = project.milestones.filter(pk=mid).first()
+        if milestone is None:
+            return None, Response({'detail': 'Milestone not found.'}, status=status.HTTP_404_NOT_FOUND)
+        return milestone, None
+
+    def patch(self, request, pk, mid):
+        if role_name(request.user) not in DIRECT_EDIT:
+            return Response({'detail': 'Your role cannot edit milestones directly — submit a change request instead.'},
+                            status=status.HTTP_403_FORBIDDEN)
+        milestone, err = self._get(request, pk, mid)
+        if err:
+            return err
+        allowed = {k: request.data.get(k) for k in ('title', 'description', 'due_date', 'is_completed')
+                   if k in request.data}
+        if 'due_date' in allowed and not allowed['due_date']:
+            allowed.pop('due_date')  # never store an empty date on a NOT NULL column
+        serializer = s.MilestoneSerializer(milestone, data=allowed, partial=True)
+        serializer.is_valid(raise_exception=True)
+        updated = serializer.save()
+        return Response(s.MilestoneSerializer(updated).data)
+
+    def delete(self, request, pk, mid):
+        if role_name(request.user) not in ('Admin', 'Manager'):
+            return Response({'detail': 'Only Admin and Manager can delete milestones.'},
+                            status=status.HTTP_403_FORBIDDEN)
+        milestone, err = self._get(request, pk, mid)
+        if err:
+            return err
+        milestone.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class ProjectDeliverablesView(APIView):
+    """GET/POST /api/projects/<id>/deliverables/ — deliverables are stored as
+    projects_projectdocument rows (doc_type 'Deliverable')."""
+
+    permission_classes = PERMISSION
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    def get(self, request, pk):
+        project = Project.objects.filter(pk=pk).first()
+        if project is None:
+            return Response({'detail': 'Project not found.'}, status=status.HTTP_404_NOT_FOUND)
+        scope = scoped_projects_for(request.user)
+        if scope is not None and not scope.filter(pk=project.pk).exists():
+            return Response({'detail': 'Not found.'}, status=status.HTTP_404_NOT_FOUND)
+        rows = project.documents.all()
+        return Response(s.ProjectDocumentSerializer(rows, many=True).data)
+
+    def post(self, request, pk):
+        if role_name(request.user) not in DIRECT_EDIT:
+            return Response({'detail': 'Your role cannot create deliverables directly — submit a change request instead.'},
+                            status=status.HTTP_403_FORBIDDEN)
+        project = Project.objects.filter(pk=pk).first()
+        if project is None:
+            return Response({'detail': 'Project not found.'}, status=status.HTTP_404_NOT_FOUND)
+        scope = scoped_projects_for(request.user)
+        if scope is not None and not scope.filter(pk=project.pk).exists():
+            return Response({'detail': 'Not found.'}, status=status.HTTP_404_NOT_FOUND)
+        payload = {k: request.data.get(k) for k in request.data.keys()}
+        payload['project'] = project.id
+        payload.setdefault('doc_type', 'Deliverable')
+        upload = request.FILES.get('file')
+        if upload is not None:
+            if upload.size > 10 * 1024 * 1024:
+                return Response({'file': ['Files are limited to 10 MB.']}, status=status.HTTP_400_BAD_REQUEST)
+            payload.setdefault('title', upload.name[:200])
+        serializer = s.ProjectDocumentSerializer(data=payload)
+        serializer.is_valid(raise_exception=True)
+        if not payload.get('blob_url') and upload is None:
+            return Response({'blob_url': ['Attach a file or paste a link.']}, status=status.HTTP_400_BAD_REQUEST)
+        doc = serializer.save(uploaded_by=request.user if request.user.is_authenticated else None)
+        if upload is not None:
+            path = default_storage.save(f'documents/{get_valid_filename(upload.name)}', upload)
+            doc.blob_url = f'/media/{path}'
+            doc.save(update_fields=['blob_url'])
+        return Response(s.ProjectDocumentSerializer(doc).data, status=status.HTTP_201_CREATED)
+
+
+class ProjectDeliverableDetailView(APIView):
+    """PATCH/DELETE /api/projects/<id>/deliverables/<did>/."""
+
+    permission_classes = PERMISSION
+
+    def _get(self, request, pk, did):
+        project = Project.objects.filter(pk=pk).first()
+        if project is None:
+            return None, Response({'detail': 'Project not found.'}, status=status.HTTP_404_NOT_FOUND)
+        scope = scoped_projects_for(request.user)
+        if scope is not None and not scope.filter(pk=project.pk).exists():
+            return None, Response({'detail': 'Not found.'}, status=status.HTTP_404_NOT_FOUND)
+        doc = project.documents.filter(pk=did).first()
+        if doc is None:
+            return None, Response({'detail': 'Deliverable not found.'}, status=status.HTTP_404_NOT_FOUND)
+        return doc, None
+
+    def patch(self, request, pk, did):
+        if role_name(request.user) not in DIRECT_EDIT:
+            return Response({'detail': 'Your role cannot edit deliverables directly — submit a change request instead.'},
+                            status=status.HTTP_403_FORBIDDEN)
+        doc, err = self._get(request, pk, did)
+        if err:
+            return err
+        allowed = {k: request.data.get(k) for k in ('title', 'doc_type', 'is_client_visible')
+                   if k in request.data}
+        serializer = s.ProjectDocumentSerializer(doc, data=allowed, partial=True)
+        serializer.is_valid(raise_exception=True)
+        return Response(s.ProjectDocumentSerializer(serializer.save()).data)
+
+    def delete(self, request, pk, did):
+        if role_name(request.user) not in ('Admin', 'Manager'):
+            return Response({'detail': 'Only Admin and Manager can delete deliverables.'},
+                            status=status.HTTP_403_FORBIDDEN)
+        doc, err = self._get(request, pk, did)
+        if err:
+            return err
+        blob = doc.blob_url or ''
+        if blob.startswith('/media/'):
+            default_storage.delete(blob[len('/media/'):])
+        doc.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class MilestoneChangeRequestViewSet(viewsets.ModelViewSet):
+    """Employee / Team Lead submit create-change requests; Admin / Manager /
+    Department Head approve or reject. Approval auto-applies the change."""
+
+    queryset = MilestoneChangeRequest.objects.select_related(
+        'project', 'requested_by', 'reviewed_by')
+    serializer_class = s.MilestoneChangeRequestSerializer
+    permission_classes = PERMISSION
+    http_method_names = ['get', 'post', 'head', 'options']
+
+    SUBMIT = ('Employee', 'Team Lead', 'Manager', 'Department Head', 'Admin')
+    REVIEW = ('Admin', 'Manager', 'Department Head')
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        scope = scoped_projects_for(self.request.user)
+        if scope is not None:
+            qs = qs.filter(project__in=scope)
+        project = self.request.query_params.get('project')
+        if project:
+            pid = project_pk_param(project)
+            qs = qs.filter(project_id=pid) if pid else qs.none()
+        st = self.request.query_params.get('status')
+        if st:
+            qs = qs.filter(status=st)
+        return qs
+
+    def create(self, request, *args, **kwargs):
+        role = role_name(request.user)
+        if role not in self.SUBMIT:
+            return Response({'detail': 'Your role cannot submit milestone change requests.'},
+                            status=status.HTTP_403_FORBIDDEN)
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        obj = serializer.save(requested_by=request.user)
+        # Notify the reviewers: project manager + Department Heads of the
+        # requester's department (user ids, not department ids).
+        reviewer_ids = [obj.project.manager_id]
+        dept_heads = User.objects.filter(role__name='Department Head', is_active=True)
+        if request.user.department_id:
+            dept_heads = dept_heads.filter(department_id=request.user.department_id)
+        reviewer_ids += list(dept_heads.values_list('id', flat=True))
+        reviewer_ids = [r for r in reviewer_ids if r and r != request.user.id]
+        notify(
+            reviewer_ids,
+            f'{obj.action_type} request: {obj.target_type}',
+            f'{request.user.full_name} requested to {obj.action_type.lower()} '
+            f'{obj.target_type.lower()} "{obj.proposed_title}" on {obj.project.project_code}.',
+            project=obj.project, link_url='/project', category=Notification.Category.SYSTEM,
+        )
+        return Response(self.get_serializer(obj).data, status=status.HTTP_201_CREATED)
+
+    def _review(self, request, pk, decision):
+        if role_name(request.user) not in self.REVIEW:
+            return Response({'detail': 'Only Admin, Manager and Department Head can review requests.'},
+                            status=status.HTTP_403_FORBIDDEN)
+        obj = self.get_object()
+        if obj.status != MilestoneChangeRequest.Status.PENDING:
+            return Response({'detail': f'Request already {obj.status.lower()}.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        from django.utils import timezone
+
+        obj.status = decision
+        obj.reviewed_by = request.user if request.user.is_authenticated else None
+        obj.review_note = str(request.data.get('review_note') or '').strip()[:1000] or None
+        obj.reviewed_at = timezone.now()
+        obj.save(update_fields=['status', 'reviewed_by', 'review_note', 'reviewed_at'])
+
+        applied = None
+        if decision == MilestoneChangeRequest.Status.APPROVED:
+            applied = self._apply(obj)
+
+        notify(
+            [obj.requested_by_id],
+            f'Milestone request {decision.lower()}',
+            f'Your {obj.target_type.lower()} "{obj.proposed_title}" was {decision.lower()}'
+            + (f' — {applied}' if applied else '.'),
+            project=obj.project, link_url='/project', category=Notification.Category.SYSTEM,
+        )
+        return Response(self.get_serializer(obj).data)
+
+    @staticmethod
+    def _apply(obj):
+        """Auto-apply an approved request; returns a short result phrase."""
+        if obj.target_type == MilestoneChangeRequest.TargetType.MILESTONE:
+            if obj.action_type == MilestoneChangeRequest.ActionType.CREATE:
+                from datetime import timedelta
+                from django.utils import timezone as _tz
+
+                due = obj.proposed_due_date or obj.project.target_end_date or (
+                    _tz.localdate() + timedelta(days=30))
+                m = Milestone.objects.create(
+                    project=obj.project,
+                    title=obj.proposed_title,
+                    description=obj.proposed_description or '',
+                    due_date=due,
+                )
+                return f'created (due {m.due_date})'
+            m = Milestone.objects.filter(pk=obj.target_id, project=obj.project).first()
+            if m is None:
+                return 'target milestone no longer exists'
+            m.title = obj.proposed_title
+            if obj.proposed_description is not None:
+                m.description = obj.proposed_description
+            if obj.proposed_due_date is not None:
+                m.due_date = obj.proposed_due_date
+            m.save()
+            return 'applied'
+        # Deliverable → projects_projectdocument row
+        if obj.action_type == MilestoneChangeRequest.ActionType.CREATE:
+            ProjectDocument.objects.create(
+                project=obj.project,
+                title=obj.proposed_title,
+                doc_type='Deliverable',
+                blob_url='',
+                uploaded_by=obj.reviewed_by,
+            )
+            return 'created'
+        doc = ProjectDocument.objects.filter(pk=obj.target_id, project=obj.project).first()
+        if doc is None:
+            return 'target deliverable no longer exists'
+        doc.title = obj.proposed_title
+        doc.save(update_fields=['title'])
+        return 'applied'
+
+    def _review_action(self, request, pk, decision):
+        return self._review(request, pk, decision)
+
+    @action(detail=True, methods=['post'])
+    def approve(self, request, pk=None):
+        return self._review(request, pk, MilestoneChangeRequest.Status.APPROVED)
+
+    @action(detail=True, methods=['post'])
+    def reject(self, request, pk=None):
+        return self._review(request, pk, MilestoneChangeRequest.Status.REJECTED)
+
+
+# ── Finance: cost history ledger + budget add / approve ──────────────────
+class CostHistoryViewSet(viewsets.ReadOnlyModelViewSet):
+    """GET /api/cost-history/ — chronological cost & approval ledger."""
+
+    queryset = CostHistory.objects.select_related(
+        'project', 'budget', 'department', 'actor')
+    serializer_class = s.CostHistorySerializer
+    permission_classes = PERMISSION
+    http_method_names = ['get', 'head', 'options']
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        scope = scoped_projects_for(self.request.user)
+        if scope is not None:
+            qs = qs.filter(project__in=scope)
+        project = self.request.query_params.get('project')
+        if project:
+            pid = project_pk_param(project)
+            qs = qs.filter(project_id=pid) if pid else qs.none()
+        return qs[:200]
+
+
+class ProjectBudgetView(APIView):
+    """POST /api/projects/<id>/budget/ — add a baseline budget AFTER project
+    creation. Admin / Manager / Department Head only (403 for Employee and
+    Client). Writes a finance_costhistory 'Budget Created' row."""
+
+    permission_classes = PERMISSION
+
+    def post(self, request, pk):
+        role = role_name(request.user)
+        if role not in DIRECT_EDIT:
+            return Response({'detail': 'Your role cannot add a project budget.'},
+                            status=status.HTTP_403_FORBIDDEN)
+        project = Project.objects.filter(pk=pk).first()
+        if project is None:
+            return Response({'detail': 'Project not found.'}, status=status.HTTP_404_NOT_FOUND)
+        scope = scoped_projects_for(request.user)
+        if scope is not None and not scope.filter(pk=project.pk).exists():
+            return Response({'detail': 'Not found.'}, status=status.HTTP_404_NOT_FOUND)
+        if project.budgets.exists():
+            return Response({'detail': 'This project already has a budget.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        serializer = s.BudgetInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        data.setdefault('currency', 'INR')
+        from django.utils import timezone
+
+        budget = Budget.objects.create(project=project, status=Budget.Status.DRAFT, **data)
+        CostHistory.objects.create(
+            project=project, budget=budget,
+            event_type=CostHistory.EventType.BUDGET_CREATED,
+            reference_id=str(budget.id), amount=budget.total_amount,
+            currency=budget.currency,
+            actor=request.user if request.user.is_authenticated else None,
+            notes='Baseline budget created', recorded_at=timezone.now(),
+        )
+        notify([project.manager_id], 'Budget added',
+               f'{project.project_code} — ₹{budget.total_amount} baseline budget recorded.',
+               project=project, link_url='/budget', category=Notification.Category.BUDGET)
+        return Response(s.BudgetSerializer(budget).data, status=status.HTTP_201_CREATED)
+
+
+class BudgetApproveView(APIView):
+    """POST /api/budgets/<id>/approve/ — Admin & Manager only; stamps
+    approved_by/approved_at and writes 'Budget Approved' to cost history."""
+
+    permission_classes = PERMISSION
+
+    def post(self, request, pk):
+        if role_name(request.user) not in ('Admin', 'Manager'):
+            return Response({'detail': 'Only Admin and Manager can approve budgets.'},
+                            status=status.HTTP_403_FORBIDDEN)
+        budget = Budget.objects.filter(pk=pk).select_related('project').first()
+        if budget is None:
+            return Response({'detail': 'Budget not found.'}, status=status.HTTP_404_NOT_FOUND)
+        if budget.status == Budget.Status.APPROVED:
+            return Response({'detail': 'Budget is already approved.'}, status=status.HTTP_400_BAD_REQUEST)
+        from django.utils import timezone
+
+        now = timezone.now()
+        budget.status = Budget.Status.APPROVED
+        budget.approved_by = request.user if request.user.is_authenticated else None
+        budget.approved_at = now
+        budget.save(update_fields=['status', 'approved_by', 'approved_at'])
+        CostHistory.objects.create(
+            project=budget.project, budget=budget,
+            event_type=CostHistory.EventType.BUDGET_APPROVED,
+            reference_id=str(budget.id), amount=budget.total_amount,
+            currency=budget.currency,
+            actor=request.user if request.user.is_authenticated else None,
+            notes='Baseline budget approved', recorded_at=now,
+        )
+        notify([budget.project.manager_id, budget.project.client_id], 'Budget approved',
+               f'{budget.project.project_code} — ₹{budget.total_amount} budget approved.',
+               project=budget.project, link_url='/budget', category=Notification.Category.BUDGET)
+        return Response(s.BudgetSerializer(budget).data)
+
+
+# ── Team roster + employee id management ─────────────────────────────────
+class TeamView(APIView):
+    """GET /api/team/ — internal staff only (Clients excluded).
+
+    ?project_id=<id> narrows the roster to members assigned to that project
+    (allocations or assigned tasks) — required for the Employee view."""
+
+    permission_classes = PERMISSION
+
+    def get(self, request):
+        role = role_name(request.user)
+        if role == 'Client':
+            return Response({'detail': 'The Team module is not available for clients.'},
+                            status=status.HTTP_403_FORBIDDEN)
+        qs = User.objects.filter(is_active=True).exclude(role__name='Client').select_related(
+            'role', 'department').annotate(
+            assigned_count=Count('tasks_assigned', distinct=True),
+            completed_count=Count('tasks_assigned',
+                                  filter=Q(tasks_assigned__status='Completed'), distinct=True),
+        )
+        project = request.query_params.get('project_id') or request.query_params.get('project')
+        pid = project_pk_param(project) if project else None
+        if pid:
+            member_ids = set(ResourceAllocation.objects.filter(project_id=pid)
+                             .values_list('user_id', flat=True))
+            member_ids |= set(Task.objects.filter(project_id=pid, assignee__isnull=False)
+                              .values_list('assignee_id', flat=True))
+            if role == 'Employee':
+                member_ids.add(request.user.id)
+            qs = qs.filter(id__in=member_ids)
+        elif role == 'Employee':
+            # No ?project_id= → still only the teammates of the projects this
+            # employee actually works on (never the whole company roster).
+            scope = scoped_projects_for(request.user)
+            if scope is not None:
+                member_ids = set(ResourceAllocation.objects.filter(project__in=scope)
+                                 .values_list('user_id', flat=True))
+                member_ids |= set(Task.objects.filter(project__in=scope, assignee__isnull=False)
+                                  .values_list('assignee_id', flat=True))
+                member_ids.add(request.user.id)
+                qs = qs.filter(id__in=member_ids)
+        return Response(s.UserSerializer(qs, many=True).data)
+
+
+class UserEmployeeIdView(APIView):
+    """PATCH /api/users/<id>/employee-id/ — unique employee code management
+    for Admin / Manager / Department Head (audit-logged)."""
+
+    permission_classes = PERMISSION
+
+    def patch(self, request, pk):
+        if role_name(request.user) not in DIRECT_EDIT:
+            return Response({'detail': 'Your role cannot change employee IDs.'},
+                            status=status.HTTP_403_FORBIDDEN)
+        target = User.objects.filter(pk=pk).select_related('role').first()
+        if target is None:
+            return Response({'detail': 'User not found.'}, status=status.HTTP_404_NOT_FOUND)
+        code = str(request.data.get('employee_code') or '').strip()
+        if not code:
+            return Response({'employee_code': ['Employee ID is required.']},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if len(code) > 30:
+            return Response({'employee_code': ['Employee ID is limited to 30 characters.']},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if User.objects.filter(employee_code=code).exclude(pk=target.pk).exists():
+            return Response({'employee_code': ['This employee ID is already in use.']},
+                            status=status.HTTP_400_BAD_REQUEST)
+        old = target.employee_code
+        target.employee_code = code
+        target.save(update_fields=['employee_code'])
+        _audit(request.user, 'employee_id_changed', 'accounts_user', str(target.pk),
+               {'from': old, 'to': code}, request)
+        return Response(s.UserSerializer(target).data)
+
+
+# ── Admin user access (Admin-only) ───────────────────────────────────────
+class IsAdmin(BasePermission):
+    message = 'Admin access required.'
+
+    def has_permission(self, request, view):
+        return role_name(request.user) == 'Admin'
+
+
+def _client_ip(request):
+    if request is None:
+        return None
+    return request.META.get('REMOTE_ADDR')
+
+
+def _audit(actor, action, target_model, target_id, metadata=None, request=None):
+    """Write an accounts_auditlog row (best-effort; never blocks the action)."""
+    try:
+        AuditLog.objects.create(
+            actor=actor if getattr(actor, 'is_authenticated', False) else None,
+            action=action,
+            target_model=target_model,
+            target_id=str(target_id),
+            metadata=metadata or {},
+            ip_address=_client_ip(request),
+        )
+    except Exception:
+        pass
+
+
+class AdminUserViewSet(viewsets.ModelViewSet):
+    """GET/POST /api/admin/users/ + PATCH/DELETE /api/admin/users/<id>/.
+
+    Admin-only (IsAdmin); every mutation is recorded in accounts_auditlog."""
+
+    queryset = User.objects.select_related('role', 'department').all()
+    serializer_class = s.AdminUserSerializer
+    permission_classes = [IsAdmin]
+    http_method_names = ['get', 'post', 'patch', 'delete', 'head', 'options']
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        role = self.request.query_params.get('role')
+        if role:
+            qs = qs.filter(role__name=role)
+        q = self.request.query_params.get('q')
+        if q:
+            qs = qs.filter(Q(full_name__icontains=q) | Q(email__icontains=q)
+                           | Q(employee_code__icontains=q))
+        active = self.request.query_params.get('active')
+        if active in ('true', '1'):
+            qs = qs.filter(is_active=True)
+        elif active in ('false', '0'):
+            qs = qs.filter(is_active=False)
+        return qs
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user = serializer.save()
+        _audit(request.user, 'user_created', 'accounts_user', str(user.id),
+               {'email': user.email, 'role': user.role.name,
+                'employee_code': user.employee_code}, request)
+        return Response(self.get_serializer(user).data, status=status.HTTP_201_CREATED)
+
+    def partial_update(self, request, *args, **kwargs):
+        user = self.get_object()
+        before = {'role': user.role.name, 'department': str(user.department_id),
+                  'is_active': user.is_active, 'employee_code': user.employee_code}
+        serializer = self.get_serializer(user, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        updated = serializer.save()
+        after = {'role': updated.role.name, 'department': str(updated.department_id),
+                 'is_active': updated.is_active, 'employee_code': updated.employee_code}
+        changes = {k: {'from': before[k], 'to': after[k]} for k in before if before[k] != after[k]}
+        _audit(request.user, 'user_updated', 'accounts_user', str(updated.id), changes, request)
+        return Response(self.get_serializer(updated).data)
+
+    def destroy(self, request, *args, **kwargs):
+        user = self.get_object()
+        if user.pk == request.user.id:
+            return Response({'detail': 'You cannot delete your own account.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        _audit(request.user, 'user_deleted', 'accounts_user', str(user.id),
+               {'email': user.email, 'employee_code': user.employee_code}, request)
+        user.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class AdminRoleViewSet(viewsets.ReadOnlyModelViewSet):
+    """GET /api/admin/roles/ + PATCH /api/admin/roles/<id>/ — module-level
+    permission flags (Admin-only, audit-logged)."""
+
+    queryset = Role.objects.all()
+    serializer_class = s.AdminRoleSerializer
+    permission_classes = [IsAdmin]
+    http_method_names = ['get', 'patch', 'head', 'options']
+
+    def partial_update(self, request, *args, **kwargs):
+        role = self.get_object()
+        before = role.permissions
+        serializer = self.get_serializer(role, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        updated = serializer.save()
+        _audit(request.user, 'role_permissions_updated', 'roles_role', str(updated.id),
+               {'from': before, 'to': updated.permissions}, request)
+        return Response(self.get_serializer(updated).data)

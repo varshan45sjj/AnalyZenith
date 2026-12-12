@@ -133,6 +133,7 @@ class ProjectDocument(models.Model):
         ARCHITECTURE = 'Architecture'
         CONTRACT = 'Contract'
         CLOSURE_REPORT = 'Closure Report'
+        DELIVERABLE = 'Deliverable'
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name='documents')

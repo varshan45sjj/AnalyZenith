@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Users, ShieldCheck, Building2, BadgeCheck, ScrollText, Settings,
-  Loader2, AlertTriangle, Lock,
+  Loader2, AlertTriangle, Lock, Plus, Trash2, Save,
 } from 'lucide-react';
 import { useApp } from '../ui';
 import { accessLevel, adminTabs, accessTone, ACCESS_MATRIX, MODULE_LABELS } from '../access';
-import { getRequest } from '../api';
+import { getRequest, postRequest, patchRequest, deleteRequest, ApiError } from '../api';
 
 const TABS = [
+  { id: 'user-access', label: 'User Access', icon: ShieldCheck },
   { id: 'users', label: 'Users', icon: Users },
   { id: 'roles', label: 'Roles', icon: ShieldCheck },
   { id: 'departments', label: 'Departments', icon: Building2 },
@@ -16,13 +17,19 @@ const TABS = [
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
-export default function AdminModules() {
+export default function AdminModules({ initialTab }) {
   const { role, user, showToast } = useApp();
   const level = accessLevel('admin', role);
   const allowedTabs = adminTabs(role);
-  const [tab, setTab] = useState(allowedTabs[0]);
-  const [data, setData] = useState({ users: null, roles: null, departments: null, audit: null });
+  const [tab, setTab] = useState(initialTab && allowedTabs.includes(initialTab) ? initialTab : allowedTabs[0]);
+  const [data, setData] = useState({ users: null, roles: null, departments: null, audit: null, accessUsers: null, roleDefs: null, adminRoles: null });
   const [state, setState] = useState('loading'); // loading | ready | error
+
+  // Deep link /admin/user-access (and tab changes from the sidebar)
+  useEffect(() => {
+    if (initialTab && allowedTabs.includes(initialTab)) setTab(initialTab);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialTab]);
 
   useEffect(() => {
     if (!allowedTabs.includes(tab)) setTab(allowedTabs[0]);
@@ -33,6 +40,9 @@ export default function AdminModules() {
   useEffect(() => {
     let alive = true;
     const need = [];
+    if (allowedTabs.includes('user-access')) {
+      need.push(['accessUsers', '/admin/users/'], ['roleDefs', '/roles/'], ['adminRoles', '/admin/roles/']);
+    }
     if (allowedTabs.includes('users')) need.push(['users', '/users/']);
     if (allowedTabs.includes('roles')) need.push(['roles', '/roles/']);
     if (allowedTabs.includes('departments')) need.push(['departments', '/departments/']);
@@ -164,6 +174,26 @@ export default function AdminModules() {
             )}
             {state === 'ready' && (
               <div className="overflow-x-auto">
+                {tab === 'user-access' && (
+                  <UserAccessPanel
+                    rows={data.accessUsers || []}
+                    roleDefs={data.roleDefs || []}
+                    adminRoles={data.adminRoles || []}
+                    departments={data.departments || []}
+                    meId={user?.id}
+                    onRefresh={() => {
+                      setState('loading');
+                      Promise.all([
+                        getRequest('/admin/users/'),
+                        getRequest('/admin/roles/'),
+                        getRequest('/audit-logs/').catch(() => []),
+                      ])
+                        .then(([u, r, a]) => setData((d) => ({ ...d, accessUsers: u, adminRoles: r, audit: a })))
+                        .catch(() => {})
+                        .finally(() => setState('ready'));
+                    }}
+                  />
+                )}
                 {tab === 'users' && <UsersTable rows={data.users || []} />}
                 {tab === 'roles' && <RolesTable rows={data.roles || []} />}
                 {tab === 'departments' && <DepartmentsTable rows={departments} scoped={deptScoped} user={user} />}
@@ -237,6 +267,273 @@ function UsersTable({ rows }) {
       </tbody>
       <caption className="sr-only">Users</caption>
     </table>
+  );
+}
+
+// ---- /admin/user-access (Admin only) --------------------------------------
+// GET/POST /api/admin/users/ · PATCH/DELETE /api/admin/users/<id>/
+// GET/PATCH /api/admin/roles/ — every mutation is written to accounts_auditlog.
+function UserAccessPanel({ rows, roleDefs, adminRoles, departments, meId, onRefresh }) {
+  const { showToast } = useApp();
+  const [adding, setAdding] = useState(false);
+  const [busyId, setBusyId] = useState(null);
+  const [draft, setDraft] = useState({
+    full_name: '', email: '', employee_code: '', password: '',
+    role: '', department: '', designation: '',
+  });
+  const [edits, setEdits] = useState({}); // userId -> partial payload
+  const [permEdits, setPermEdits] = useState({}); // roleId -> permissions payload
+
+  const setField = (id, patch) => setEdits((e) => ({ ...e, [id]: { ...(e[id] || {}), ...patch } }));
+  const isDirty = (id) => Object.keys(edits[id] || {}).length > 0;
+
+  const errText = (err) =>
+    err instanceof ApiError || err?.message
+      ? (() => {
+          const body = err?.data;
+          if (body && typeof body === 'object') {
+            const msgs = [];
+            Object.entries(body).forEach(([k, v]) => {
+              (Array.isArray(v) ? v : [v]).forEach((m) =>
+                msgs.push(`${k === 'non_field_errors' || k === 'detail' ? '' : `${k}: `}${m}`));
+            });
+            if (msgs.length) return msgs.join(' · ');
+          }
+          return err.message || 'Request failed';
+        })()
+      : 'Request failed';
+
+  const createUser = async (e) => {
+    e.preventDefault();
+    if (!draft.full_name.trim() || !draft.email.trim() || !draft.role) {
+      showToast('Name, email and role are required.');
+      return;
+    }
+    setBusyId('new');
+    try {
+      await postRequest('/admin/users/', {
+        full_name: draft.full_name.trim(),
+        email: draft.email.trim(),
+        employee_code: draft.employee_code.trim() || `EMP-${Date.now().toString().slice(-6)}`,
+        password: draft.password,
+        role: draft.role,
+        department: draft.department || null,
+        designation: draft.designation.trim(),
+      });
+      setDraft({ full_name: '', email: '', employee_code: '', password: '', role: '', department: '', designation: '' });
+      setAdding(false);
+      showToast('User created and audit-logged.');
+      onRefresh();
+    } catch (err) { showToast(errText(err)); }
+    finally { setBusyId(null); }
+  };
+
+  const saveRow = async (u) => {
+    const payload = edits[u.id];
+    if (!payload) return;
+    setBusyId(u.id);
+    try {
+      await patchRequest(`/admin/users/${u.id}/`, payload);
+      setEdits((e) => { const n = { ...e }; delete n[u.id]; return n; });
+      showToast('User access updated.');
+      onRefresh();
+    } catch (err) { showToast(errText(err)); }
+    finally { setBusyId(null); }
+  };
+
+  const removeUser = async (u) => {
+    if (!window.confirm(`Delete ${u.full_name} (${u.email})? This cannot be undone.`)) return;
+    setBusyId(u.id);
+    try {
+      await deleteRequest(`/admin/users/${u.id}/`);
+      showToast('User deleted and audit-logged.');
+      onRefresh();
+    } catch (err) { showToast(errText(err)); }
+    finally { setBusyId(null); }
+  };
+
+  const saveRolePerms = async (r) => {
+    const payload = permEdits[r.id];
+    if (!payload) return;
+    setBusyId(`role-${r.id}`);
+    try {
+      await patchRequest(`/admin/roles/${r.id}/`, payload);
+      setPermEdits((e) => { const n = { ...e }; delete n[r.id]; return n; });
+      showToast(`${r.name} permissions updated.`);
+      onRefresh();
+    } catch (err) { showToast(errText(err)); }
+    finally { setBusyId(null); }
+  };
+
+  const inputCls = 'rounded-lg border border-[#37353E]/15 px-2.5 py-1.5 text-[11px] text-[#37353E] bg-white focus:outline-none focus:ring-2 focus:ring-[#715A5A]/30';
+
+  return (
+    <div className="space-y-4 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <p className="text-sm font-bold text-[#37353E]">User Access Management</p>
+          <p className="text-[11px] text-[#44444E]">
+            Employee ID, role, department, active state and module permissions — Admin only, every change audit-logged.
+          </p>
+        </div>
+        <button
+          type="button" onClick={() => setAdding((v) => !v)}
+          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-[#37353E] text-white hover:bg-[#2C2A33]"
+        >
+          <Plus className="w-3.5 h-3.5" /> {adding ? 'Cancel' : 'Add User'}
+        </button>
+      </div>
+
+      {adding && (
+        <form onSubmit={createUser} className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-4 gap-2 rounded-xl border border-[#37353E]/15 bg-[#D3DAD9]/20 p-3">
+          <input placeholder="Full name *" value={draft.full_name} onChange={(e) => setDraft((d) => ({ ...d, full_name: e.target.value }))} className={inputCls} />
+          <input placeholder="Email *" value={draft.email} onChange={(e) => setDraft((d) => ({ ...d, email: e.target.value }))} className={inputCls} />
+          <input placeholder="Employee ID" value={draft.employee_code} onChange={(e) => setDraft((d) => ({ ...d, employee_code: e.target.value }))} className={inputCls} />
+          <input placeholder="Designation" value={draft.designation} onChange={(e) => setDraft((d) => ({ ...d, designation: e.target.value }))} className={inputCls} />
+          <select value={draft.role} onChange={(e) => setDraft((d) => ({ ...d, role: e.target.value }))} className={inputCls}>
+            <option value="">Role *</option>
+            {roleDefs.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+          </select>
+          <select value={draft.department} onChange={(e) => setDraft((d) => ({ ...d, department: e.target.value }))} className={inputCls}>
+            <option value="">Department</option>
+            {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+          </select>
+          <input type="password" placeholder="Password" value={draft.password} onChange={(e) => setDraft((d) => ({ ...d, password: e.target.value }))} className={inputCls} />
+          <button type="submit" disabled={busyId === 'new'} className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-[#715A5A] text-white hover:bg-[#5E4A4A] disabled:opacity-60">
+            {busyId === 'new' ? 'Creating…' : 'Create user'}
+          </button>
+        </form>
+      )}
+
+      <div className="overflow-x-auto rounded-xl border border-[#37353E]/12">
+        <table className="w-full text-left border-collapse min-w-[860px]">
+          <thead className="bg-[#37353E] text-white">
+            <tr>
+              <Th>User</Th><Th>Employee ID</Th><Th>Role</Th><Th>Department</Th><Th>Status</Th><Th right>Actions</Th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[#D3DAD9]/70 text-xs">
+            {rows.map((u) => {
+              const patch = edits[u.id] || {};
+              const roleVal = 'role' in patch ? patch.role : u.role;
+              const deptVal = 'department' in patch ? patch.department : (u.department ?? '');
+              const codeVal = 'employee_code' in patch ? patch.employee_code : u.employee_code;
+              const activeVal = 'is_active' in patch ? patch.is_active : u.is_active;
+              return (
+                <tr key={u.id} className={`hover:bg-[#D3DAD9]/20 ${isDirty(u.id) ? 'bg-amber-50/40' : ''}`}>
+                  <td className="py-2.5 px-4 font-bold text-[#37353E]">
+                    {u.full_name}
+                    <div className="font-normal text-[11px] text-[#44444E]">{u.email}</div>
+                  </td>
+                  <td className="py-2.5 px-3">
+                    <input
+                      value={codeVal || ''} onChange={(e) => setField(u.id, { employee_code: e.target.value })}
+                      className={`${inputCls} w-28 font-mono`} aria-label={`Employee ID for ${u.full_name}`}
+                    />
+                  </td>
+                  <td className="py-2.5 px-3">
+                    <select value={roleVal || ''} onChange={(e) => setField(u.id, { role: e.target.value })} className={inputCls}>
+                      {roleDefs.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+                    </select>
+                  </td>
+                  <td className="py-2.5 px-3">
+                    <select value={deptVal} onChange={(e) => setField(u.id, { department: e.target.value || null })} className={inputCls}>
+                      <option value="">—</option>
+                      {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+                    </select>
+                  </td>
+                  <td className="py-2.5 px-3">
+                    <button
+                      type="button"
+                      onClick={() => setField(u.id, { is_active: !activeVal })}
+                      title="Toggle active state"
+                      className={`px-2.5 py-1 rounded-full text-[10px] font-bold border ${activeVal ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200'}`}
+                    >
+                      {activeVal ? 'Active' : 'Disabled'}
+                    </button>
+                  </td>
+                  <td className="py-2.5 px-3 text-right">
+                    <div className="inline-flex items-center gap-1.5 justify-end">
+                      <button
+                        type="button" onClick={() => saveRow(u)}
+                        disabled={!isDirty(u.id) || busyId === u.id}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-[#715A5A] text-white hover:bg-[#5E4A4A] disabled:opacity-40"
+                      >
+                        <Save className="w-3 h-3" /> {busyId === u.id ? 'Saving' : 'Save'}
+                      </button>
+                      <button
+                        type="button" onClick={() => removeUser(u)}
+                        disabled={u.id === meId || busyId === u.id}
+                        title={u.id === meId ? 'You cannot delete your own account' : 'Delete user'}
+                        className="p-1.5 rounded-lg text-[#44444E]/60 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-30 disabled:hover:text-[#44444E]/60"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+            {!rows.length && <Empty cols={6} />}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Module permissions per role — GET/PATCH /api/admin/roles/ */}
+      <div className="space-y-2.5">
+        <p className="text-[11px] font-bold uppercase tracking-wider text-[#44444E]">Role module permissions</p>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          {adminRoles.map((r) => {
+            const current = (permEdits[r.id]?.permissions) || r.permissions || {};
+            const mods = current.modules || {};
+            const setModule = (m, lv) => {
+              setPermEdits((e) => ({
+                ...e,
+                [r.id]: { permissions: { ...current, modules: { ...mods, [m]: lv } } },
+              }));
+            };
+            const dirty = !!permEdits[r.id];
+            return (
+              <div key={r.id} className="rounded-xl border border-[#37353E]/12 p-3.5 bg-[#D3DAD9]/15 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-[#37353E]">
+                    {r.name} <span className="font-normal text-[#44444E]">({r.user_count} users)</span>
+                  </p>
+                  <button
+                    type="button" onClick={() => saveRolePerms(r)}
+                    disabled={!dirty || busyId === `role-${r.id}`}
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-[#37353E] text-white disabled:opacity-40"
+                  >
+                    {busyId === `role-${r.id}` ? 'Saving' : 'Save'}
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {Object.keys(MODULE_LABELS).map((m) => {
+                    // stored permission keys use 'admin_modules' for the Admin module
+                    const key = m === 'admin' ? 'admin_modules' : m;
+                    const options = [...new Set(Object.values(ACCESS_MATRIX[m] || {}).filter(Boolean))];
+                    const val = mods[key] || '';
+                    return (
+                      <label key={m} className="flex items-center justify-between gap-2 rounded-lg bg-white border border-[#37353E]/10 px-2 py-1.5">
+                        <span className="text-[10px] font-semibold text-[#44444E] truncate">{MODULE_LABELS[m]}</span>
+                        <select
+                          value={options.includes(val) ? val : ''}
+                          onChange={(e) => setModule(key, e.target.value)}
+                          className="text-[10px] font-bold text-[#37353E] bg-transparent focus:outline-none"
+                        >
+                          <option value="">—</option>
+                          {options.map((o) => <option key={o} value={o}>{o}</option>)}
+                        </select>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
   );
 }
 

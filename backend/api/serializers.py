@@ -117,7 +117,16 @@ class ProjectListSerializer(serializers.ModelSerializer):
         return obj.tasks.filter(status=Task.Status.COMPLETED).count()
 
     def get_departments(self, obj):
-        return [pd.department.name for pd in obj.project_departments.all()]
+        # Auto-derived: distinct departments of employees assigned through
+        # resources_resourceallocation, merged with any explicit links.
+        names = []
+        for a in obj.resource_allocations.select_related('department').all():
+            if a.department and a.department.name not in names:
+                names.append(a.department.name)
+        for pd in obj.project_departments.all():
+            if pd.department and pd.department.name not in names:
+                names.append(pd.department.name)
+        return names
 
 
 class ProjectDocumentSerializer(serializers.ModelSerializer):
@@ -209,11 +218,14 @@ class ResourceAllocationSerializer(serializers.ModelSerializer):
 # ── Tasks ────────────────────────────────────────────────────────────────
 class MilestoneSerializer(serializers.ModelSerializer):
     project_code = serializers.CharField(source='project.project_code', read_only=True)
+    # writable so POST /api/projects/<id>/milestones/ can attach the row
+    project = serializers.PrimaryKeyRelatedField(queryset=Project.objects.all())
 
     class Meta:
         model = Milestone
-        fields = ['id', 'project_code', 'title', 'description', 'due_date',
+        fields = ['id', 'project', 'project_code', 'title', 'description', 'due_date',
                   'is_completed', 'client_approved', 'completed_at']
+        read_only_fields = ['id', 'project_code', 'is_completed', 'client_approved', 'completed_at']
 
 
 class TaskSerializer(serializers.ModelSerializer):
@@ -368,6 +380,231 @@ class DailyUpdateSerializer(serializers.ModelSerializer):
                   'hours_logged', 'blockers', 'log_date', 'created_at']
 
 
+# ── Attendance (accounts_attendance) ─────────────────────────────────────
+class AttendanceSerializer(serializers.ModelSerializer):
+    """GET/POST /api/attendance/ and /api/accounts/me/attendance/ — self log."""
+
+    user_name = serializers.CharField(source='user.full_name', read_only=True, default=None)
+    user = serializers.PrimaryKeyRelatedField(queryset=User.objects.all(), required=False)
+
+    class Meta:
+        model = Attendance
+        fields = ['id', 'user', 'user_name', 'date', 'check_in_time', 'check_out_time',
+                  'status', 'notes', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'user', 'user_name', 'created_at', 'updated_at']
+
+    def validate_status(self, value):
+        if value not in dict(Attendance.Status.choices):
+            raise serializers.ValidationError(
+                f'Invalid status. Choose one of: {", ".join(v for v, _ in Attendance.Status.choices)}.')
+        return value
+
+
+# ── Client profile (accounts_clientprofile) ──────────────────────────────
+class ClientProfileSerializer(serializers.ModelSerializer):
+    company_name = serializers.CharField(max_length=200)
+    contact_phone = serializers.CharField(max_length=30, required=False, allow_blank=True, default='')
+    full_name = serializers.CharField(source='user.full_name', read_only=True)
+    email = serializers.EmailField(source='user.email', read_only=True)
+    created_by_name = serializers.CharField(source='created_by.full_name', read_only=True, default=None)
+
+    class Meta:
+        model = ClientProfile
+        fields = ['id', 'user', 'full_name', 'email', 'company_name', 'contact_phone',
+                  'industry', 'address', 'created_by_name', 'created_at']
+        read_only_fields = ['id', 'user', 'full_name', 'email', 'created_by_name', 'created_at']
+
+
+class NewClientInputSerializer(serializers.Serializer):
+    """Inline "+ Add New Client" during project creation.
+
+    Persists an accounts_user with the Client role plus an
+    accounts_clientprofile row (company / contact details).
+    """
+
+    full_name = serializers.CharField(max_length=150)
+    email = serializers.EmailField()
+    password = serializers.CharField(write_only=True, min_length=8, max_length=128)
+    company_name = serializers.CharField(max_length=200)
+    contact_phone = serializers.CharField(max_length=30, required=False, allow_blank=True, default='')
+    industry = serializers.CharField(max_length=100, required=False, allow_blank=True, default='')
+    address = serializers.CharField(required=False, allow_blank=True, default='')
+
+    def validate_email(self, value):
+        value = value.strip().lower()
+        if User.objects.filter(email__iexact=value).exists():
+            raise serializers.ValidationError('An account with this email already exists.')
+        return value
+
+    def validate_full_name(self, value):
+        value = (value or '').strip()
+        if not value:
+            raise serializers.ValidationError('Full name is required.')
+        return value
+
+    def create(self, validated_data):
+        from django.db import transaction
+
+        client_role = Role.objects.filter(name='Client').first()
+        if client_role is None:
+            raise serializers.ValidationError('Client role is not configured.')
+
+        with transaction.atomic():
+            # Unique employee_code for the new client (CLI-<n>).
+            seq = User.objects.filter(employee_code__startswith='CLI-').count() + 1
+            code = f'CLI-{seq:04d}'
+            while User.objects.filter(employee_code=code).exists():
+                seq += 1
+                code = f'CLI-{seq:04d}'
+
+            user = User.objects.create_user(
+                email=validated_data['email'],
+                password=validated_data['password'],
+                employee_code=code,
+                full_name=validated_data['full_name'],
+                designation=validated_data.get('company_name') or 'Client',
+                role=client_role,
+                is_active=True,
+            )
+            profile = ClientProfile.objects.create(
+                user=user,
+                company_name=validated_data['company_name'],
+                contact_phone=validated_data.get('contact_phone') or '',
+                industry=validated_data.get('industry') or None,
+                address=validated_data.get('address') or None,
+                created_by=self.context['request'].user
+                if self.context.get('request') and self.context['request'].user.is_authenticated else None,
+            )
+        return profile
+
+
+# ── Milestone / deliverable change requests (tasks_milestonechangerequest) ─
+class MilestoneChangeRequestSerializer(serializers.ModelSerializer):
+    requested_by_name = serializers.CharField(source='requested_by.full_name', read_only=True, default=None)
+    reviewed_by_name = serializers.CharField(source='reviewed_by.full_name', read_only=True, default=None)
+    project_code = serializers.CharField(source='project.project_code', read_only=True)
+    project = serializers.PrimaryKeyRelatedField(queryset=Project.objects.all())
+
+    class Meta:
+        model = MilestoneChangeRequest
+        fields = ['id', 'project', 'project_code', 'target_type', 'target_id', 'action_type',
+                  'requested_by', 'requested_by_name', 'proposed_title', 'proposed_description',
+                  'proposed_due_date', 'justification', 'status', 'reviewed_by', 'reviewed_by_name',
+                  'review_note', 'reviewed_at', 'created_at']
+        read_only_fields = ['id', 'requested_by', 'status', 'reviewed_by', 'review_note',
+                            'reviewed_at', 'created_at']
+
+    def validate(self, attrs):
+        action = attrs.get('action_type')
+        target = attrs.get('target_type')
+        if target not in dict(MilestoneChangeRequest.TargetType.choices):
+            raise serializers.ValidationError(
+                {'target_type': 'Choose Milestone or Deliverable.'})
+        if action not in dict(MilestoneChangeRequest.ActionType.choices):
+            raise serializers.ValidationError({'action_type': 'Choose Create or Change.'})
+        if action == MilestoneChangeRequest.ActionType.CHANGE:
+            if not attrs.get('target_id'):
+                raise serializers.ValidationError(
+                    {'target_id': 'A target row id is required for a Change request.'})
+            # target_id must point at a milestone or deliverable of this project
+            if target == MilestoneChangeRequest.TargetType.MILESTONE:
+                if not Milestone.objects.filter(pk=attrs['target_id'], project=attrs['project']).exists():
+                    raise serializers.ValidationError({'target_id': 'Milestone not found in this project.'})
+            else:
+                if not ProjectDocument.objects.filter(pk=attrs['target_id'], project=attrs['project']).exists():
+                    raise serializers.ValidationError({'target_id': 'Deliverable not found in this project.'})
+        if not (attrs.get('proposed_title') or '').strip():
+            raise serializers.ValidationError({'proposed_title': 'Proposed title is required.'})
+        if not (attrs.get('justification') or '').strip():
+            raise serializers.ValidationError({'justification': 'Justification is required.'})
+        return attrs
+
+
+# ── Cost history (finance_costhistory) ───────────────────────────────────
+class CostHistorySerializer(serializers.ModelSerializer):
+    project_code = serializers.CharField(source='project.project_code', read_only=True, default=None)
+    department_name = serializers.CharField(source='department.name', read_only=True, default=None)
+    actor_name = serializers.CharField(source='actor.full_name', read_only=True, default=None)
+
+    class Meta:
+        model = CostHistory
+        fields = ['id', 'project', 'project_code', 'budget', 'department', 'department_name',
+                  'event_type', 'reference_id', 'amount', 'currency', 'actor', 'actor_name',
+                  'notes', 'recorded_at']
+        read_only_fields = fields
+
+
+# ── Admin user access (Admin-only) ───────────────────────────────────────
+class AdminUserSerializer(serializers.ModelSerializer):
+    """Writable account row for /api/admin/users/ (role, dept, active, code)."""
+
+    role_name = serializers.CharField(source='role.name', read_only=True)
+    department_name = serializers.CharField(source='department.name', read_only=True, default=None)
+    password = serializers.CharField(write_only=True, required=False, allow_blank=True, default='')
+
+    class Meta:
+        model = User
+        fields = ['id', 'employee_code', 'email', 'full_name', 'designation', 'password',
+                  'role', 'role_name', 'department', 'department_name', 'is_active',
+                  'availability', 'created_at']
+        read_only_fields = ['id', 'role_name', 'department_name', 'availability', 'created_at']
+
+    def validate_employee_code(self, value):
+        value = (value or '').strip()
+        if not value:
+            raise serializers.ValidationError('Employee ID is required.')
+        qs = User.objects.filter(employee_code=value)
+        if self.instance is not None:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError('This employee ID is already in use.')
+        return value
+
+    def validate_email(self, value):
+        value = (value or '').strip().lower()
+        qs = User.objects.filter(email__iexact=value)
+        if self.instance is not None:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError('This email is already in use.')
+        return value
+
+    def validate_role(self, value):
+        if value is None:
+            raise serializers.ValidationError('Role is required.')
+        return value
+
+    def create(self, validated_data):
+        password = validated_data.pop('password', '') or ''
+        user = User(**{k: v for k, v in validated_data.items() if k != 'password'})
+        if password:
+            user.set_password(password)
+        else:
+            user.set_unusable_password()
+        user.save()
+        return user
+
+    def update(self, instance, validated_data):
+        password = validated_data.pop('password', '') or ''
+        for k, v in validated_data.items():
+            setattr(instance, k, v)
+        if password:
+            instance.set_password(password)
+        instance.save()
+        return instance
+
+
+class AdminRoleSerializer(serializers.ModelSerializer):
+    """GET/PATCH /api/admin/roles/ — module-level permissions JSON."""
+
+    user_count = serializers.IntegerField(source='users.count', read_only=True)
+
+    class Meta:
+        model = Role
+        fields = ['id', 'name', 'permissions', 'description', 'user_count', 'created_at']
+        read_only_fields = ['id', 'name', 'user_count', 'created_at']
+
+
 # ── Quality ───────────────────────────────────────────────────────────────
 class TestCaseSerializer(serializers.ModelSerializer):
     project_code = serializers.CharField(source='project.project_code', read_only=True)
@@ -453,7 +690,7 @@ class BudgetInputSerializer(serializers.Serializer):
     total_amount = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal('0'))
     contingency_amount = serializers.DecimalField(
         max_digits=14, decimal_places=2, min_value=Decimal('0'), required=False, default=0)
-    currency = serializers.CharField(max_length=10, required=False, default='USD')
+    currency = serializers.CharField(max_length=10, required=False, default='INR')
 
 
 class MilestoneInputSerializer(serializers.Serializer):
@@ -567,7 +804,16 @@ class ProjectCreateSerializer(serializers.ModelSerializer):
 
             # ── Step 3 (optional): budget, milestones, initial tasks ─────────
             if budget_data:
-                Budget.objects.create(project=project, status=Budget.Status.DRAFT, **budget_data)
+                budget = Budget.objects.create(project=project, status=Budget.Status.DRAFT, **budget_data)
+                from django.utils import timezone as _tz
+                CostHistory.objects.create(
+                    project=project, budget=budget,
+                    event_type=CostHistory.EventType.BUDGET_CREATED,
+                    reference_id=str(budget.id), amount=budget.total_amount,
+                    currency=budget.currency or 'INR',
+                    actor=actor, notes='Baseline budget created with project',
+                    recorded_at=_tz.now(),
+                )
 
             for item in milestone_data:
                 Milestone.objects.create(project=project, **item)

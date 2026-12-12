@@ -5,7 +5,7 @@ import {
   X, ShieldCheck, Lock, Check,
 } from 'lucide-react';
 import { useApp } from './ui';
-import { PAGE_TITLES, NAV_ITEMS } from './data';
+import { PAGE_TITLES, NAV_ITEMS, fmtINR } from './data';
 import { accessLevel, hasAccess } from './access';
 import { getRequest, postRequest, ApiError } from './api';
 
@@ -404,7 +404,7 @@ export function Modals({ budgetModal, onCloseBudget, prefsOpen, onClosePrefs }) 
           description: form.description.trim(),
           incurred_date: new Date().toISOString().slice(0, 10),
         });
-        showToast(`Logged $${amount.toLocaleString()} under ${form.category}`);
+        showToast(`Logged ${fmtINR(amount)} under ${form.category}`);
       } else {
         await postRequest('/extra-funds/', {
           budget: form.budget,
@@ -412,7 +412,7 @@ export function Modals({ budgetModal, onCloseBudget, prefsOpen, onClosePrefs }) 
           requested_amount: amount.toFixed(2),
           justification: form.description.trim(),
         });
-        showToast(`Submitted request for $${amount.toLocaleString()}`);
+        showToast(`Submitted request for ${fmtINR(amount)}`);
       }
       // Let BudgetDetails re-fetch the rows we just changed.
       window.dispatchEvent(new Event('az-budget-changed'));

@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Calendar, CalendarCheck2, Clock, Building2, Mail, Phone, ListTodo, Loader2, ChevronRight, FolderPlus, Upload, Link2, Trash2, FileText } from 'lucide-react';
 import { useApp, ProgressBar } from '../ui';
+import { fmtINR } from '../data';
 import { canEditProject, canManageProjectDept, canCreateProject, canChangeProjectDueDate } from '../access';
-import { getRequest, patchRequest, deleteRequest, uploadRequest, mediaUrl } from '../api';
+import { getRequest, postRequest, patchRequest, deleteRequest, uploadRequest, mediaUrl } from '../api';
 
 // Project status choices — mirrors projects_project.status (Project.Status).
 const STATUS_STYLES = {
@@ -64,6 +65,27 @@ export default function ProjectDetails() {
   const editable = canEditProject(role);            // Admin / Manager
   const canDept = canManageProjectDept(role);       // + Department Head (task assignment hint)
   const canDue = canChangeProjectDueDate(role);     // Admin / Manager (backend enforces 403)
+  // Direct milestone / deliverable edits (backend DIRECT_EDIT): Admin, Manager, Dept Head.
+  // Everyone else internal submits a change request instead.
+  const canDirectEdit = ['Admin', 'Manager', 'Department Head'].includes(role);
+  const mayReview = canDirectEdit;
+  const isInternal = role !== 'Client';
+
+  // Milestone create (direct) + change request (submit/review)
+  const [milTitle, setMilTitle] = useState('');
+  const [milDue, setMilDue] = useState('');
+  const [milSaving, setMilSaving] = useState(false);
+  const [crOpen, setCrOpen] = useState(false);
+  const [crTargetType, setCrTargetType] = useState('Milestone');
+  const [crAction, setCrAction] = useState('Create');
+  const [crTargetId, setCrTargetId] = useState('');
+  const [crTitle, setCrTitle] = useState('');
+  const [crDesc, setCrDesc] = useState('');
+  const [crDue, setCrDue] = useState('');
+  const [crJust, setCrJust] = useState('');
+  const [crSaving, setCrSaving] = useState(false);
+  const [requests, setRequests] = useState([]);
+  const [reviewBusy, setReviewBusy] = useState(null);
 
   // Real project from the Project Switcher
   const live = activeProject || myProjects[0] || null;
@@ -116,6 +138,78 @@ export default function ProjectDetails() {
       .finally(() => setLoadingDocs(false));
   };
   useEffect(() => { loadDocs(live?.id); }, [live?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Milestone / deliverable change requests for this project
+  const loadRequests = (id) => {
+    if (!id || !isInternal) { setRequests([]); return; }
+    getRequest(`/milestone-change-requests/?project=${id}`)
+      .then((rows) => setRequests(Array.isArray(rows) ? rows : rows.results || []))
+      .catch(() => setRequests([]));
+  };
+  useEffect(() => { loadRequests(live?.id); }, [live?.id, role]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Direct milestone create (Admin / Manager / Department Head)
+  const addMilestone = async () => {
+    if (!milTitle.trim() || !live?.id) return;
+    setMilSaving(true);
+    try {
+      await postRequest(`/projects/${live.id}/milestones/`, {
+        title: milTitle.trim(),
+        description: '',
+        due_date: milDue || null,
+      });
+      setMilTitle(''); setMilDue('');
+      showToast('Milestone created.', 'success');
+      const rows = await getRequest(`/milestones/?project=${live.id}`);
+      setMilestones(Array.isArray(rows) ? rows : rows.results || []);
+    } catch (err) {
+      showToast(err?.message || 'Could not create the milestone.', 'error');
+    } finally { setMilSaving(false); }
+  };
+
+  // Submit a change request (Employee / Team Lead — also available to reviewers)
+  const submitChangeRequest = async () => {
+    if (!live?.id || !crTitle.trim() || !crJust.trim()) return;
+    if (crAction === 'Change' && !crTargetId) { showToast('Pick the row you want changed.', 'error'); return; }
+    setCrSaving(true);
+    try {
+      const payload = {
+        project: live.id,
+        target_type: crTargetType,
+        action_type: crAction,
+        target_id: crAction === 'Change' ? crTargetId : null,
+        proposed_title: crTitle.trim(),
+        proposed_description: crDesc.trim() || null,
+        proposed_due_date: crDue || null,
+        justification: crJust.trim(),
+      };
+      await postRequest('/milestone-change-requests/', payload);
+      setCrOpen(false); setCrTitle(''); setCrDesc(''); setCrDue(''); setCrJust(''); setCrTargetId('');
+      showToast('Change request submitted for review.', 'success');
+      loadRequests(live.id);
+    } catch (err) {
+      showToast(err?.message || 'Could not submit the request.', 'error');
+    } finally { setCrSaving(false); }
+  };
+
+  // Approve / reject (Admin / Manager / Department Head) — approval auto-applies
+  const reviewRequest = async (id, decision) => {
+    setReviewBusy(id);
+    try {
+      await postRequest(`/milestone-change-requests/${id}/${decision === 'Approved' ? 'approve' : 'reject'}/`, {});
+      showToast(decision === 'Approved' ? 'Request approved and applied.' : 'Request rejected.', 'success');
+      loadRequests(live.id);
+      const rows = await getRequest(`/milestones/?project=${live.id}`);
+      setMilestones(Array.isArray(rows) ? rows : rows.results || []);
+      loadDocs(live.id);
+    } catch (err) {
+      showToast(err?.message || 'Could not review the request.', 'error');
+    } finally { setReviewBusy(null); }
+  };
+
+  const changeTargets = crTargetType === 'Milestone'
+    ? milestones.map((m) => ({ id: m.id, label: m.title }))
+    : docs.filter((d) => d.doc_type === 'Deliverable').map((d) => ({ id: d.id, label: d.title }));
 
   const uploadDoc = async (e) => {
     const file = e.target.files?.[0];
@@ -349,7 +443,7 @@ export default function ProjectDetails() {
                   className="p-2.5 rounded-xl bg-white border border-[#37353E]/10 hover:border-[#715A5A] transition-colors"
                 >
                   <p className="text-sm font-bold text-[#715A5A]">
-                    {live.budget_total ? `$${Number(live.budget_total).toLocaleString()}` : '—'}
+                    {live.budget_total ? fmtINR(Number(live.budget_total)) : '—'}
                   </p>
                   <p className="text-[11px] text-[#44444E]">Budget</p>
                 </button>
@@ -559,11 +653,130 @@ export default function ProjectDetails() {
                         >
                           {m.is_completed ? 'Completed' : m.client_approved ? 'Client Approved' : 'Pending'}
                         </span>
+                        {!canDirectEdit && isInternal && (
+                          <button
+                            type="button"
+                            onClick={() => { setCrTargetType('Milestone'); setCrAction('Change'); setCrTargetId(m.id); setCrTitle(m.title); setCrDesc(m.description || ''); setCrDue(m.due_date || ''); setCrOpen(true); }}
+                            className="text-[11px] font-semibold text-[#715A5A] hover:underline"
+                          >
+                            Request change
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))
                 ) : (
-                  <EmptyList />
+                  <EmptyList text={canDirectEdit ? 'No milestones yet - add the first one below.' : undefined} />
+                )}
+
+                {/* Pending change requests — reviewers approve/reject, approval auto-applies */}
+                {requests.filter((r) => r.status === 'Pending').length > 0 && (
+                  <div className="border-t border-[#D3DAD9]/70 pt-3 space-y-2">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#44444E]">
+                      Change requests ({requests.filter((r) => r.status === 'Pending').length} pending)
+                    </p>
+                    {requests.map((r) => (
+                      <div key={r.id} className="flex items-start justify-between gap-3 p-2.5 rounded-xl bg-[#D3DAD9]/25 border border-[#37353E]/10">
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-[#37353E] truncate">
+                            {r.action_type} {r.target_type.toLowerCase()} &ldquo;{r.proposed_title}&rdquo;
+                          </p>
+                          <p className="text-[11px] text-[#44444E] mt-0.5">{r.justification}</p>
+                          <p className="text-[10px] text-[#44444E]/80 mt-0.5">
+                            {r.requested_by_name || 'Someone'} · {fmtDate(r.created_at)}
+                          </p>
+                        </div>
+                        <div className="shrink-0 flex items-center gap-2">
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                            r.status === 'Approved' ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : r.status === 'Rejected' ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                : 'bg-amber-50 text-amber-700 border-amber-200'}`}>
+                            {r.status}
+                          </span>
+                          {r.status === 'Pending' && mayReview && (
+                            <>
+                              <button type="button" disabled={reviewBusy === r.id} onClick={() => reviewRequest(r.id, 'Approved')}
+                                className="px-2.5 py-1 rounded-lg bg-[#715A5A] hover:bg-[#5E4A4A] text-white text-[11px] font-bold disabled:opacity-60">
+                                Approve
+                              </button>
+                              <button type="button" disabled={reviewBusy === r.id} onClick={() => reviewRequest(r.id, 'Rejected')}
+                                className="px-2.5 py-1 rounded-lg bg-white border border-[#37353E]/15 text-[#37353E] text-[11px] font-bold disabled:opacity-60">
+                                Reject
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Direct create (Admin / Manager / Department Head) vs change request */}
+                {canDirectEdit ? (
+                  <div className="border-t border-[#D3DAD9]/70 pt-3 space-y-2.5">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#44444E]">Add milestone</p>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <input value={milTitle} onChange={(e) => setMilTitle(e.target.value)} placeholder="Milestone title"
+                        className="rounded-xl border border-[#37353E]/15 px-3 py-2 text-xs text-[#37353E] focus:outline-none focus:ring-2 focus:ring-[#715A5A]/30" />
+                      <input type="date" value={milDue} onChange={(e) => setMilDue(e.target.value)}
+                        className="rounded-xl border border-[#37353E]/15 px-3 py-2 text-xs text-[#37353E] focus:outline-none focus:ring-2 focus:ring-[#715A5A]/30" />
+                      <button type="button" onClick={addMilestone} disabled={milSaving || !milTitle.trim() || !milDue}
+                        className="inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold bg-[#37353E] text-white hover:bg-[#2C2A33] disabled:opacity-50">
+                        {milSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FolderPlus className="w-3.5 h-3.5" />}
+                        Create milestone
+                      </button>
+                    </div>
+                  </div>
+                ) : isInternal && (
+                  <div className="border-t border-[#D3DAD9]/70 pt-3">
+                    <button type="button" onClick={() => { setCrAction('Create'); setCrTargetId(''); setCrTitle(''); setCrDesc(''); setCrDue(''); setCrJust(''); setCrOpen((v) => !v); }}
+                      className="inline-flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold border border-[#37353E]/20 text-[#37353E] hover:bg-[#D3DAD9]/30">
+                      <FolderPlus className="w-3.5 h-3.5" /> {crOpen ? 'Close' : 'Request new milestone / change'}
+                    </button>
+                  </div>
+                )}
+
+                {/* Change-request form for Employee / Team Lead (and reviewers) */}
+                {crOpen && !canDirectEdit && isInternal && (
+                  <div className="border-t border-[#D3DAD9]/70 pt-3 space-y-2.5">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#44444E]">Submit change request</p>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <select value={crTargetType} onChange={(e) => { setCrTargetType(e.target.value); setCrTargetId(''); }}
+                        className="rounded-xl border border-[#37353E]/15 px-3 py-2 text-xs text-[#37353E] bg-white focus:outline-none focus:ring-2 focus:ring-[#715A5A]/30">
+                        <option value="Milestone">Milestone</option>
+                        <option value="Deliverable">Deliverable</option>
+                      </select>
+                      <select value={crAction} onChange={(e) => { setCrAction(e.target.value); setCrTargetId(''); }}
+                        className="rounded-xl border border-[#37353E]/15 px-3 py-2 text-xs text-[#37353E] bg-white focus:outline-none focus:ring-2 focus:ring-[#715A5A]/30">
+                        <option value="Create">Create new</option>
+                        <option value="Change">Change existing</option>
+                      </select>
+                      {crAction === 'Change' && (
+                        <select value={crTargetId} onChange={(e) => setCrTargetId(e.target.value)}
+                          className="rounded-xl border border-[#37353E]/15 px-3 py-2 text-xs text-[#37353E] bg-white focus:outline-none focus:ring-2 focus:ring-[#715A5A]/30">
+                          <option value="">Select {crTargetType.toLowerCase()}…</option>
+                          {changeTargets.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+                        </select>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <input value={crTitle} onChange={(e) => setCrTitle(e.target.value)} placeholder="Proposed title"
+                        className="rounded-xl border border-[#37353E]/15 px-3 py-2 text-xs text-[#37353E] focus:outline-none focus:ring-2 focus:ring-[#715A5A]/30" />
+                      <input type="date" value={crDue} onChange={(e) => setCrDue(e.target.value)} placeholder="Proposed due date"
+                        className="rounded-xl border border-[#37353E]/15 px-3 py-2 text-xs text-[#37353E] focus:outline-none focus:ring-2 focus:ring-[#715A5A]/30" />
+                      <input value={crDesc} onChange={(e) => setCrDesc(e.target.value)} placeholder="Description (optional)"
+                        className="rounded-xl border border-[#37353E]/15 px-3 py-2 text-xs text-[#37353E] focus:outline-none focus:ring-2 focus:ring-[#715A5A]/30" />
+                    </div>
+                    <textarea value={crJust} onChange={(e) => setCrJust(e.target.value)} rows={2} placeholder="Justification (required)"
+                      className="w-full rounded-xl border border-[#37353E]/15 px-3 py-2 text-xs text-[#37353E] focus:outline-none focus:ring-2 focus:ring-[#715A5A]/30" />
+                    <div className="flex items-center gap-2">
+                      <button type="button" onClick={submitChangeRequest} disabled={crSaving || !crTitle.trim() || !crJust.trim()}
+                        className="px-3 py-2 rounded-xl text-xs font-semibold bg-[#37353E] text-white hover:bg-[#2C2A33] disabled:opacity-50">
+                        {crSaving ? 'Submitting…' : 'Submit for approval'}
+                      </button>
+                      <span className="text-[10px] text-[#44444E]">Notified: Project Manager + Department Head</span>
+                    </div>
+                  </div>
                 )}
               </div>
             ) : (
@@ -603,7 +816,7 @@ export default function ProjectDetails() {
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       <input value={docTitle} onChange={(e) => setDocTitle(e.target.value)} placeholder="Title (optional)" className="rounded-xl border border-[#37353E]/15 px-3 py-2 text-xs text-[#37353E] focus:outline-none focus:ring-2 focus:ring-[#715A5A]/30" />
                       <select value={docType} onChange={(e) => setDocType(e.target.value)} className="rounded-xl border border-[#37353E]/15 px-3 py-2 text-xs text-[#37353E] bg-white focus:outline-none focus:ring-2 focus:ring-[#715A5A]/30">
-                        {['Requirement', 'Architecture', 'Contract', 'Closure Report'].map((t) => <option key={t} value={t}>{t}</option>)}
+                        {['Requirement', 'Architecture', 'Contract', 'Closure Report', 'Deliverable'].map((t) => <option key={t} value={t}>{t}</option>)}
                       </select>
                       <input value={docLink} onChange={(e) => setDocLink(e.target.value)} placeholder="Link (optional)" className="rounded-xl border border-[#37353E]/15 px-3 py-2 text-xs text-[#37353E] focus:outline-none focus:ring-2 focus:ring-[#715A5A]/30" />
                     </div>

@@ -16,7 +16,7 @@ import AdminModules from './pages/AdminModules';
 import ProjectWizard from './wizard';
 
 function Workspace() {
-  const { page, navigate, role, user, showToast, activeProject, workload } = useApp();
+  const { page, detail, navigate, role, user, showToast, activeProject, workload } = useApp();
 
   // Sidebar (mobile drawer open / desktop collapsed)
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -38,8 +38,15 @@ function Workspace() {
   useEffect(() => {
     if (!user) { setNotifs([]); return; }
     loadNotifs();
-    const iv = setInterval(loadNotifs, 30000);
-    return () => clearInterval(iv);
+    // Silent background refresh every 60s - paused while the tab is hidden.
+    const tick = () => { if (!document.hidden) loadNotifs(); };
+    const iv = setInterval(tick, 60000);
+    const onVis = () => { if (!document.hidden) loadNotifs(); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      clearInterval(iv);
+      document.removeEventListener('visibilitychange', onVis);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id]);
 
@@ -87,8 +94,8 @@ function Workspace() {
     () => ({
       dashboard: <Dashboard />,
       project: <ProjectDetails />,
-      task: <TaskDetails />,
-      team: <TeamDetails />,
+      task: <TaskDetails taskId={detail} />,
+      team: <TeamDetails employeeId={detail} />,
       budget: <BudgetDetails openBudgetModal={(mode, budgetId) => setBudgetModal({ mode, budgetId })} />,
       reports: <Reports />,
       notifications: (
@@ -100,10 +107,10 @@ function Workspace() {
           openPrefs={() => setPrefsOpen(true)}
         />
       ),
-      admin: <AdminModules />,
+      admin: <AdminModules initialTab={detail === 'user-access' ? 'user-access' : null} />,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [role, notifs]
+    [role, notifs, detail]
   );
 
   // Current module's access level for the top-bar badge

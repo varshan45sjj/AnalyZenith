@@ -20,7 +20,7 @@ const STEPS = [
   { id: 3, label: 'Budget & Work', icon: ListChecks },
 ];
 
-const METHODOLOGIES = ['Agile', 'Scrum', 'Kanban', 'Waterfall'];
+const METHODOLOGIES = ['Agile', 'Scrum', 'Kanban', 'Waterfall', 'Lean', 'DevOps'];
 const PRIORITIES = ['Low', 'Medium', 'High', 'Critical'];
 const today = () => new Date().toISOString().slice(0, 10);
 const plusDays = (n) => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10);
@@ -52,6 +52,12 @@ export default function ProjectWizard() {
   const [fetching, setFetching] = useState(false);
   const [errors, setErrors] = useState([]);
 
+  // ---- inline "+ Add New Client" (creates accounts_user + client profile) ----
+  const emptyClient = () => ({ full_name: '', company_name: '', email: '', contact_phone: '', password: '' });
+  const [newClientOpen, setNewClientOpen] = useState(false);
+  const [newClient, setNewClient] = useState(emptyClient);
+  const [clientSaving, setClientSaving] = useState(false);
+
   // Load users + departments each time the wizard opens
   useEffect(() => {
     if (!projectWizardOpen) return;
@@ -65,6 +71,8 @@ export default function ProjectWizard() {
     setMilestones([]);
     setTasks([]);
     setErrors([]);
+    setNewClientOpen(false);
+    setNewClient(emptyClient());
     Promise.all([getRequest('/users/'), getRequest('/departments/')])
       .then(([u, d]) => {
         if (!alive) return;
@@ -92,7 +100,36 @@ export default function ProjectWizard() {
     () => users.filter((u) => roleOf(u) !== 'Client'),
     [users]
   );
-  const userName = (id) => users.find((u) => u.id === id)?.full_name || '—';
+  const userName = (id) => users.find((u) => u.id === id)?.full_name || '-';
+
+  // Create a Client account + profile inline, then select it for this project.
+  const createClient = async () => {
+    if (!newClient.full_name.trim() || !newClient.email.trim() ||
+        !newClient.company_name.trim() || newClient.password.length < 8) {
+      showToast('Fill name, company, email and a password of 8+ characters.');
+      return;
+    }
+    setClientSaving(true);
+    try {
+      await postRequest('/clients/', {
+        full_name: newClient.full_name.trim(),
+        company_name: newClient.company_name.trim(),
+        email: newClient.email.trim(),
+        contact_phone: newClient.contact_phone.trim(),
+        password: newClient.password,
+      });
+      const u = await getRequest('/users/');
+      const ul = Array.isArray(u) ? u : u.results || [];
+      setUsers(ul);
+      const created = ul.find((x) => x.email?.toLowerCase() === newClient.email.trim().toLowerCase());
+      if (created) setBasics((b) => ({ ...b, client_id: created.id }));
+      setNewClient(emptyClient());
+      setNewClientOpen(false);
+      showToast('Client account created and selected.', 'success');
+    } catch (err) {
+      showToast(err?.message || 'Could not create the client account.', 'error');
+    } finally { setClientSaving(false); }
+  };
 
   // ---- Step validation ----------------------------------------------------
   const step1Ok = basics.name.trim() && basics.client_id && basics.manager_id &&
@@ -270,6 +307,32 @@ export default function ProjectWizard() {
                     <option value="">Select client…</option>
                     {clients.map((c) => <option key={c.id} value={c.id}>{c.full_name} ({c.email})</option>)}
                   </select>
+                  <button
+                    type="button"
+                    onClick={() => setNewClientOpen((v) => !v)}
+                    className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] font-bold text-[#715A5A] hover:underline"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> {newClientOpen ? 'Cancel' : 'Add New Client'}
+                  </button>
+                  {newClientOpen && (
+                    <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2 rounded-xl border border-[#37353E]/15 bg-[#D3DAD9]/20 p-3">
+                      <input placeholder="Full Name *" value={newClient.full_name}
+                        onChange={(e) => setNewClient((c) => ({ ...c, full_name: e.target.value }))} className={inputCls} />
+                      <input placeholder="Company *" value={newClient.company_name}
+                        onChange={(e) => setNewClient((c) => ({ ...c, company_name: e.target.value }))} className={inputCls} />
+                      <input type="email" placeholder="Email *" value={newClient.email}
+                        onChange={(e) => setNewClient((c) => ({ ...c, email: e.target.value }))} className={inputCls} />
+                      <input placeholder="Phone" value={newClient.contact_phone}
+                        onChange={(e) => setNewClient((c) => ({ ...c, contact_phone: e.target.value }))} className={inputCls} />
+                      <input type="password" placeholder="Password (8+ chars) *" value={newClient.password}
+                        onChange={(e) => setNewClient((c) => ({ ...c, password: e.target.value }))} className={inputCls} />
+                      <button type="button" onClick={createClient} disabled={clientSaving}
+                        className="inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold bg-[#37353E] text-white hover:bg-[#2C2A33] disabled:opacity-50">
+                        {clientSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                        Create client
+                      </button>
+                    </div>
+                  )}
                 </Field>
                 <Field label="Project Manager *">
                   <select value={basics.manager_id} onChange={(e) => setBasicsField('manager_id', e.target.value)} className={inputCls}>

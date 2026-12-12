@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Copy, Activity, ArrowRight, Plus, ListTodo, X, Loader2, AlertTriangle, UserPlus, GitCommitHorizontal, Check, Paperclip, Trash2, Link2, Upload, CheckSquare } from 'lucide-react';
 import { useApp, ProgressBar, copyText } from '../ui';
 import { TSK_STAGES } from '../data';
@@ -24,8 +24,10 @@ const STATUS_DOT = {
   Completed: 'bg-emerald-500', Blocked: 'bg-rose-500',
 };
 
-export default function TaskDetails() {
+export default function TaskDetails({ taskId }) {
   const { navigate, role, user, showToast, activeProject, myProjects, refreshProjects } = useApp();
+  const taskIdRef = useRef(taskId);
+  taskIdRef.current = taskId;
   const [comments, setComments] = useState([]);       // GET /api/tasks/<id>/comments/
   const [postingComment, setPostingComment] = useState(false);
   const [activity, setActivity] = useState([]);       // session log of real actions only
@@ -67,11 +69,13 @@ export default function TaskDetails() {
   const [savingProgress, setSavingProgress] = useState(false);
   const [transferTo, setTransferTo] = useState('');
   const [transferring, setTransferring] = useState(false);
+  const [teamRoster, setTeamRoster] = useState([]); // GET /api/team/?project_id=
 
   const canUpdate = canUpdateTask(role); // false for Client ('View')
   const mayAssign = canAssignTask(role);  // Admin / Manager / Department Head
   const mayComplete = canCompleteTask(role); // Client is always excluded
   const mayDueDate = canChangeTaskDueDate(role); // Admin / Manager / Dept Head
+  const mayTransfer = ['Admin', 'Manager', 'Department Head'].includes(role); // backend enforces 403
   const level = accessLevel('task', role);
 
   const doneSteps = checklist.filter((s) => s.done).length;
@@ -83,13 +87,36 @@ export default function TaskDetails() {
       .then((rows) => {
         const list = Array.isArray(rows) ? rows : rows.results || [];
         setTasks(list);
-        setSelectedId((cur) => (cur && list.some((t) => t.id === cur) ? cur : list[0]?.id || null));
+        setSelectedId((cur) => {
+          const want = taskIdRef.current || cur;
+          if (want && list.some((t) => t.id === want)) return want;
+          return list[0]?.id || null;
+        });
       })
       .catch(() => showToast('Could not load tasks'))
       .finally(() => setLoadingTasks(false));
   };
 
   useEffect(loadTasks, [activeProject?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Deep link /tasks/:taskId — select that task (fetch it when it sits
+  // outside the current Project Switcher scope).
+  useEffect(() => {
+    if (!taskId) return;
+    setSelectedId(taskId);
+    if (!tasks.some((t) => t.id === taskId)) {
+      getRequest(`/tasks/${taskId}/`)
+        .then((row) => setTasks((list) => (list.some((t) => t.id === row.id) ? list : [row, ...list])))
+        .catch(() => showToast('That task is not in your scope.'));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [taskId]);
+
+  // Selecting a task keeps the URL in sync (/tasks/:taskId).
+  const selectTask = (id) => {
+    setSelectedId(id);
+    if (id) navigate('task', id);
+  };
 
   const selected = tasks.find((t) => t.id === selectedId) || null;
 
@@ -126,6 +153,53 @@ export default function TaskDetails() {
     loadDeps(selectedId);
     loadAttachments(selectedId);
   }, [selectedId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Roster for the transfer picker (internal staff only - /api/team/ excludes Clients).
+  const scopeProjectId = selected?.project_id || activeProject?.id || null;
+  useEffect(() => {
+    if (!mayTransfer || !scopeProjectId) { setTeamRoster([]); return undefined; }
+    let alive = true;
+    getRequest(`/team/?project_id=${scopeProjectId}`)
+      .then((rows) => { if (alive) setTeamRoster(Array.isArray(rows) ? rows : rows.results || []); })
+      .catch(() => { if (alive) setTeamRoster([]); });
+    return () => { alive = false; };
+  }, [mayTransfer, scopeProjectId]);
+
+  // PATCH /api/tasks/<id>/progress/ - persisted + written to task activity.
+  const saveProgress = () => {
+    if (!selectedId) return;
+    const pct = Math.max(0, Math.min(100, Math.round(Number(progressPct) || 0)));
+    setSavingProgress(true);
+    patchRequest(`/tasks/${selectedId}/progress/`, { progress_pct: pct })
+      .then((updated) => {
+        setTasks((rows) => rows.map((t) => (t.id === selectedId ? { ...t, ...updated } : t)));
+        setProgressPct(Number(updated.progress_pct ?? pct));
+        logActivity(`<strong>You</strong> set progress to <strong>${pct}%</strong>`);
+        showToast(`Progress ${pct}%`);
+      })
+      .catch((err) => {
+        setProgressPct(Number(selected?.progress_pct || 0));
+        showToast(err?.message || 'Could not save progress');
+      })
+      .finally(() => setSavingProgress(false));
+  };
+
+  // PATCH /api/tasks/<id>/transfer/ - notifies old + new assignee.
+  const doTransfer = () => {
+    if (!selectedId || !transferTo) return;
+    setTransferring(true);
+    patchRequest(`/tasks/${selectedId}/transfer/`, { assignee: transferTo })
+      .then((updated) => {
+        setTasks((rows) => rows.map((t) => (t.id === selectedId ? { ...t, ...updated } : t)));
+        const name = teamRoster.find((m) => m.id === transferTo)?.full_name || 'the new assignee';
+        logActivity(`<strong>You</strong> transferred this task to <strong>${name}</strong>`);
+        showToast(`Transferred to ${name}`);
+        setTransferTo('');
+        refreshProjects();
+      })
+      .catch((err) => showToast(err?.message || 'Could not transfer the task'))
+      .finally(() => setTransferring(false));
+  };
 
   const saveChecklist = (next) => {
     if (!selectedId) return;
@@ -344,7 +418,7 @@ export default function TaskDetails() {
               const on = t.id === selectedId;
               return (
                 <button
-                  key={t.id} type="button" onClick={() => setSelectedId(t.id)}
+                  key={t.id} type="button" onClick={() => selectTask(t.id)}
                   className={`text-left p-2.5 rounded-xl border transition-all ${
                     on ? 'border-[#715A5A] bg-[#715A5A]/8' : 'border-[#37353E]/12 hover:border-[#715A5A]/50'
                   }`}
@@ -664,6 +738,90 @@ export default function TaskDetails() {
           </div>
         </section>
       </div>
+
+      {/* Progress + assignment (transfer) */}
+      {(canUpdate || mayTransfer) && (
+        <section className="bg-white rounded-2xl border border-[#37353E]/15 shadow-sm p-5 space-y-4">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Manual progress - PATCH /api/tasks/<id>/progress/ */}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-[#37353E]">Task Progress</h3>
+                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#715A5A]/10 text-[#715A5A]">
+                  {Math.round(progressPct)}%
+                </span>
+              </div>
+              <input
+                type="range" min="0" max="100" step="5"
+                value={progressPct}
+                disabled={!canUpdate || savingProgress}
+                onChange={(e) => setProgressPct(Number(e.target.value))}
+                className="w-full accent-[#715A5A] disabled:opacity-60"
+                aria-label="Task progress percentage"
+              />
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] text-[#44444E]">
+                  Saved value: <strong>{Number(selected?.progress_pct || 0)}%</strong>
+                  {savingProgress && <Loader2 className="w-3 h-3 animate-spin inline ml-1 text-[#715A5A]" />}
+                </p>
+                {canUpdate && (
+                  <button
+                    type="button"
+                    onClick={saveProgress}
+                    disabled={savingProgress || Number(progressPct) === Number(selected?.progress_pct || 0)}
+                    className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-[#37353E] text-white hover:bg-[#2C2A33] disabled:opacity-50"
+                  >
+                    Save progress
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Transfer - PATCH /api/tasks/<id>/transfer/ (Admin / Manager / Dept Head) */}
+            {mayTransfer && (
+              <div className="space-y-2.5 lg:border-l lg:border-[#D3DAD9]/70 lg:pl-6">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-[#37353E] flex items-center gap-2">
+                    <UserPlus className="w-4 h-4 text-[#715A5A]" /> Transfer Task
+                  </h3>
+                  <span className="text-[11px] text-[#44444E]">
+                    Assigned: <strong>{selected.assignee_name || 'Unassigned'}</strong>
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={transferTo}
+                    onChange={(e) => setTransferTo(e.target.value)}
+                    disabled={transferring}
+                    className="flex-1 min-w-[180px] rounded-xl border border-[#37353E]/15 bg-white px-3 py-2 text-xs text-[#37353E] focus:outline-none focus:ring-2 focus:ring-[#715A5A]/30 disabled:opacity-60"
+                  >
+                    <option value="">Select a teammate…</option>
+                    {teamRoster
+                      .filter((m) => m.id !== selected?.assignee)
+                      .map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.full_name} ({m.role_name || m.role})
+                        </option>
+                      ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={doTransfer}
+                    disabled={!transferTo || transferring}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#715A5A] hover:bg-[#5E4A4A] text-white disabled:opacity-50"
+                  >
+                    {transferring ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowRight className="w-3.5 h-3.5" />}
+                    Transfer
+                  </button>
+                </div>
+                <p className="text-[10px] text-[#44444E]">
+                  Notifies the previous and new assignee; recorded in the task activity log.
+                </p>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Row 2: dependencies + attachments */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-stretch">

@@ -113,6 +113,12 @@ class User(AbstractBaseUser, PermissionsMixin):
         choices=AVAILABILITY_CHOICES,
         default='Available',
     )
+    # Denormalized metrics stored on the row (kept in sync by the signal
+    # receivers in tasks/ and resources/ signals.py):
+    #   performance_pct = round(completed_tasks / assigned_tasks * 100)
+    #   workload_pct    = sum of active resource-allocation workload_pct
+    performance_pct = models.PositiveSmallIntegerField(default=0)
+    workload_pct = models.PositiveSmallIntegerField(default=0)
     last_seen_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 

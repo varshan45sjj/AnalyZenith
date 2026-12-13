@@ -36,17 +36,20 @@ class UserSerializer(serializers.ModelSerializer):
     role_name = serializers.CharField(source='role.name', read_only=True)
     department = serializers.IntegerField(source='department_id', read_only=True)
     department_name = serializers.CharField(source='department.name', read_only=True, default=None)
-    # Real workload/performance — annotated in UserViewSet.get_queryset so the
-    # Team roster never needs a hardcoded performance figure.
+    # performance_pct / workload_pct are STORED columns (accounts_user) kept in
+    # sync by the signal receivers in tasks/signals.py + resources/signals.py;
+    # they are read directly, never recomputed here.
+    performance_pct = serializers.IntegerField(read_only=True)
+    workload_pct = serializers.IntegerField(read_only=True)
+    # Task counts still annotated in UserViewSet.get_queryset for the roster.
     tasks_assigned = serializers.SerializerMethodField()
     tasks_completed = serializers.SerializerMethodField()
-    performance_pct = serializers.SerializerMethodField()
 
     class Meta:
         model = User
         fields = ['id', 'employee_code', 'email', 'full_name', 'designation', 'role_name',
                   'department', 'department_name', 'availability', 'is_active', 'is_staff',
-                  'tasks_assigned', 'tasks_completed', 'performance_pct',
+                  'tasks_assigned', 'tasks_completed', 'performance_pct', 'workload_pct',
                   'last_seen_at', 'created_at']
 
     @staticmethod
@@ -61,11 +64,6 @@ class UserSerializer(serializers.ModelSerializer):
 
     def get_tasks_completed(self, obj):
         return self._count(obj, 'completed_count')
-
-    def get_performance_pct(self, obj):
-        assigned = self.get_tasks_assigned(obj)
-        done = self.get_tasks_completed(obj)
-        return round((done / assigned) * 100) if assigned else 0
 
 
 class DepartmentSerializer(serializers.ModelSerializer):
@@ -117,16 +115,9 @@ class ProjectListSerializer(serializers.ModelSerializer):
         return obj.tasks.filter(status=Task.Status.COMPLETED).count()
 
     def get_departments(self, obj):
-        # Auto-derived: distinct departments of employees assigned through
-        # resources_resourceallocation, merged with any explicit links.
-        names = []
-        for a in obj.resource_allocations.select_related('department').all():
-            if a.department and a.department.name not in names:
-                names.append(a.department.name)
-        for pd in obj.project_departments.all():
-            if pd.department and pd.department.name not in names:
-                names.append(pd.department.name)
-        return names
+        # STORED column (projects_project.departments_involved), kept in sync
+        # by the receivers in projects/signals.py — read as-is, no recompute.
+        return obj.departments_involved or []
 
 
 class ProjectDocumentSerializer(serializers.ModelSerializer):

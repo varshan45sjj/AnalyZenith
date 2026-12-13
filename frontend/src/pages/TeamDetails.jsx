@@ -583,7 +583,16 @@ function EmployeeProfile({ employeeId }) {
     );
   }
 
-  const workload = Math.min(100, allocs.reduce((s, a) => s + Number(a.workload_pct || 0), 0));
+  // Stored metrics: accounts_user.workload_pct / performance_pct are kept in
+  // sync server-side by signals — read them directly (allocation sum only as
+  // a fallback if the API didn't return the stored column).
+  const storedWorkload = Number(emp.workload_pct);
+  const workload = Math.min(
+    100,
+    Number.isFinite(storedWorkload) && emp.workload_pct !== null && emp.workload_pct !== undefined
+      ? storedWorkload
+      : allocs.reduce((s, a) => s + Number(a.workload_pct || 0), 0),
+  );
   const perf = emp.performance_pct || 0;
   const completed = emp.tasks_completed || 0;
   const assigned = emp.tasks_assigned || tasks.length;

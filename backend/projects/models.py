@@ -63,6 +63,11 @@ class Project(models.Model):
     # (completed_tasks / total_tasks) * 100 — kept in sync by the Task
     # post_save/post_delete signals in tasks/signals.py.
     completion_percentage = models.FloatField(default=0.0)
+    # Stored "Departments Involved": distinct allocation departments merged
+    # with the explicit project<->department links (allocation rows first).
+    # Kept in sync by the post_save/post_delete receivers in
+    # projects/signals.py — the serializer reads this column directly.
+    departments_involved = models.JSONField(default=list, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

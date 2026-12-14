@@ -23,6 +23,7 @@ const ROUTE_FOR = (page, id) => {
     case 'reports': return '/reports';
     case 'notifications': return '/notifications';
     case 'admin': return id === 'user-access' ? '/admin/user-access' : '/admin';
+    case 'settings': return '/settings';
     default: return '/';
   }
 };
@@ -35,7 +36,7 @@ const parsePath = (path) => {
   if (head === 'tasks' || head === 'task') return { page: 'task', detail: tail || null };
   if (head === 'team') return { page: 'team', detail: tail || null };
   if (head === 'admin') return { page: 'admin', detail: tail === 'user-access' ? 'user-access' : null };
-  const known = ['project', 'budget', 'reports', 'notifications', 'dashboard'];
+  const known = ['project', 'budget', 'reports', 'notifications', 'dashboard', 'settings'];
   return { page: known.includes(head) ? head : 'dashboard', detail: null };
 };
 

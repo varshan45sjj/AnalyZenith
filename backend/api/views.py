@@ -219,6 +219,38 @@ class MeStatusView(APIView):
         return Response({'id': str(request.user.id), 'availability': request.user.availability})
 
 
+class MePasswordView(APIView):
+    """PATCH /api/accounts/me/password/ — self-service password change (ALL roles).
+
+    Body: {current_password, new_password}. The current password must match,
+    the new one is 8–128 chars (same rule as admin user creation) and must
+    differ from the current one. The DRF token is independent of the password
+    hash, so the session stays valid — no forced logout. Audit-logged.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request):
+        current = request.data.get('current_password') or ''
+        new = request.data.get('new_password') or ''
+        if not current or not new:
+            return Response({'detail': 'Current and new password are required.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if not request.user.check_password(current):
+            return Response({'current_password': ['Current password is incorrect.']},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if len(new) < 8 or len(new) > 128:
+            return Response({'new_password': ['Password must be 8–128 characters.']},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if new == current:
+            return Response({'new_password': ['New password must differ from the current one.']},
+                            status=status.HTTP_400_BAD_REQUEST)
+        request.user.set_password(new)
+        request.user.save(update_fields=['password'])
+        _audit(request.user, 'password_changed', 'accounts_user', str(request.user.id), {}, request)
+        return Response({'detail': 'Password updated.'})
+
+
 class MeAttendanceView(APIView):
     """GET/POST /api/accounts/me/attendance/ — today's self check-in/out log.
 

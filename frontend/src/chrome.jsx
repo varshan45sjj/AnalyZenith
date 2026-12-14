@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Menu, Bell, ChevronDown, ShieldUser, SlidersHorizontal, LogOut,
   FolderKanban, CheckSquare, Users, Wallet, BarChart3, BellRing, LayoutDashboard,
-  X, ShieldCheck, Lock, Check,
+  X, ShieldCheck, Lock, Check, Settings as SettingsIcon,
 } from 'lucide-react';
 import { useApp } from './ui';
 import { PAGE_TITLES, NAV_ITEMS, fmtINR } from './data';
@@ -18,6 +18,7 @@ const ICONS = {
   'bar-chart-3': BarChart3,
   'bell-ring': BellRing,
   'shield-check': ShieldCheck,
+  settings: SettingsIcon,
 };
 
 const initials = (name) =>

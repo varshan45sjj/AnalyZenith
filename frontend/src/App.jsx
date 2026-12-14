@@ -13,6 +13,7 @@ import BudgetDetails from './pages/BudgetDetails';
 import Reports from './pages/Reports';
 import Notifications from './pages/Notifications';
 import AdminModules from './pages/AdminModules';
+import Settings from './pages/Settings';
 import ProjectWizard from './wizard';
 
 function Workspace() {
@@ -108,6 +109,7 @@ function Workspace() {
         />
       ),
       admin: <AdminModules initialTab={detail === 'user-access' ? 'user-access' : null} />,
+      settings: <Settings />,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [role, notifs, detail]

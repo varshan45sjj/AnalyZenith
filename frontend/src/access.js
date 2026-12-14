@@ -39,6 +39,11 @@ export const ACCESS_MATRIX = {
     Admin: 'Full', Manager: 'View Depts only', 'Department Head': 'Limited Dept View',
     Employee: 'View Depts only', Client: 'No',
   },
+  // Personal settings — every role manages their own account (password etc.).
+  settings: {
+    Admin: 'Own Account', Manager: 'Own Account', 'Department Head': 'Own Account',
+    'Team Lead': 'Own Account', Employee: 'Own Account', Client: 'Own Account',
+  },
 };
 
 export const MODULE_LABELS = {
@@ -50,6 +55,7 @@ export const MODULE_LABELS = {
   reports: 'Reports & Analytics',
   notifications: 'Notifications',
   admin: 'Admin Modules',
+  settings: 'Settings',
 };
 
 /** Access level of `module` for `role` ('No' when the role cannot open it). */

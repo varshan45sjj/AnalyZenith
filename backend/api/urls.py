@@ -36,6 +36,7 @@ urlpatterns = [
     path('auth/me/', views.MeView.as_view(), name='api-me'),
     path('auth/logout/', views.LogoutView.as_view(), name='api-logout'),
     path('accounts/me/status/', views.MeStatusView.as_view(), name='api-me-status'),
+    path('accounts/me/password/', views.MePasswordView.as_view(), name='api-me-password'),
     path('accounts/me/attendance/', views.MeAttendanceView.as_view(), name='api-me-attendance'),
     path('clients/', views.NewClientView.as_view(), name='api-new-client'),
     path('team/', views.TeamView.as_view(), name='api-team'),

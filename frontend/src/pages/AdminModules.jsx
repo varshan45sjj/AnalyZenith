@@ -603,7 +603,7 @@ function UserAccessPanel({ rows, roleDefs, adminRoles, departments, meId, onRefr
                   </button>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
-                  {Object.keys(MODULE_LABELS).map((m) => {
+                  {Object.keys(MODULE_LABELS).filter((m) => m !== 'settings').map((m) => {
                     // stored permission keys use 'admin_modules' for the Admin module
                     const key = m === 'admin' ? 'admin_modules' : m;
                     const options = [...new Set(Object.values(ACCESS_MATRIX[m] || {}).filter(Boolean))];

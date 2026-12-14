@@ -16,6 +16,7 @@ export const PAGE_TITLES = {
   reports: 'Reports & Analytics',
   notifications: 'Notifications Center',
   admin: 'Admin Modules',
+  settings: 'Settings',
 };
 
 export const ROLES = ['Manager', 'Admin', 'Department Head', 'Employee', 'Client'];
@@ -29,6 +30,7 @@ export const NAV_ITEMS = [
   { id: 'reports', label: 'Reports & Analytics', icon: 'bar-chart-3' },
   { id: 'notifications', label: 'Notifications', icon: 'bell-ring' },
   { id: 'admin', label: 'Admin Modules', icon: 'shield-check' },
+  { id: 'settings', label: 'Settings', icon: 'settings' },
 ];
 
 // ---------- Task Details ----------

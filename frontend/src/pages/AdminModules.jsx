@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Users, ShieldCheck, Building2, BadgeCheck, ScrollText, Settings,
-  Loader2, AlertTriangle, Lock, Plus, Trash2, Save,
+  Loader2, AlertTriangle, Lock, Plus, Trash2, Save, Search, X,
 } from 'lucide-react';
 import { useApp } from '../ui';
 import { accessLevel, adminTabs, accessTone, ACCESS_MATRIX, MODULE_LABELS } from '../access';
@@ -284,6 +284,37 @@ function UserAccessPanel({ rows, roleDefs, adminRoles, departments, meId, onRefr
   const [edits, setEdits] = useState({}); // userId -> partial payload
   const [permEdits, setPermEdits] = useState({}); // roleId -> permissions payload
 
+  // Search + filters — client-side over the loaded roster (data-driven).
+  const [query, setQuery] = useState('');
+  const [roleFilter, setRoleFilter] = useState('');     // role id
+  const [deptFilter, setDeptFilter] = useState('');     // department id or 'none'
+  const [statusFilter, setStatusFilter] = useState(''); // 'active' | 'disabled'
+
+  const hasFilters = !!(query.trim() || roleFilter || deptFilter || statusFilter);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return rows.filter((u) => {
+      if (q) {
+        const hay = `${u.full_name || ''} ${u.email || ''} ${u.employee_code || ''} ${u.designation || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (roleFilter && String(u.role) !== roleFilter) return false;
+      if (deptFilter === 'none') { if (u.department) return false; }
+      else if (deptFilter && String(u.department ?? '') !== deptFilter) return false;
+      if (statusFilter === 'active' && !u.is_active) return false;
+      if (statusFilter === 'disabled' && u.is_active) return false;
+      return true;
+    });
+  }, [rows, query, roleFilter, deptFilter, statusFilter]);
+
+  const clearFilters = () => {
+    setQuery('');
+    setRoleFilter('');
+    setDeptFilter('');
+    setStatusFilter('');
+  };
+
   const setField = (id, patch) => setEdits((e) => ({ ...e, [id]: { ...(e[id] || {}), ...patch } }));
   const isDirty = (id) => Object.keys(edits[id] || {}).length > 0;
 
@@ -405,6 +436,62 @@ function UserAccessPanel({ rows, roleDefs, adminRoles, departments, meId, onRefr
         </form>
       )}
 
+      {/* Search + filters — find a specific user */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative flex-1 min-w-[210px] max-w-xs">
+          <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[#44444E]/60 pointer-events-none" />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search name, email or employee ID…"
+            aria-label="Search users"
+            className={`${inputCls} w-full pl-8`}
+          />
+        </div>
+        <select
+          value={roleFilter}
+          onChange={(e) => setRoleFilter(e.target.value)}
+          aria-label="Filter by role"
+          className={inputCls}
+        >
+          <option value="">All roles</option>
+          {roleDefs.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+        </select>
+        <select
+          value={deptFilter}
+          onChange={(e) => setDeptFilter(e.target.value)}
+          aria-label="Filter by department"
+          className={inputCls}
+        >
+          <option value="">All departments</option>
+          <option value="none">No department</option>
+          {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+        </select>
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          aria-label="Filter by status"
+          className={inputCls}
+        >
+          <option value="">All statuses</option>
+          <option value="active">Active</option>
+          <option value="disabled">Disabled</option>
+        </select>
+        {hasFilters && (
+          <button
+            type="button"
+            onClick={clearFilters}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-[#715A5A] hover:bg-[#715A5A]/10 border border-[#715A5A]/30"
+          >
+            <X className="w-3 h-3" /> Clear
+          </button>
+        )}
+        <span className="text-[11px] text-[#44444E] font-semibold ml-auto">
+          {filtered.length} of {rows.length} {rows.length === 1 ? 'user' : 'users'}
+        </span>
+      </div>
+
       <div className="overflow-x-auto rounded-xl border border-[#37353E]/12">
         <table className="w-full text-left border-collapse min-w-[860px]">
           <thead className="bg-[#37353E] text-white">
@@ -413,7 +500,7 @@ function UserAccessPanel({ rows, roleDefs, adminRoles, departments, meId, onRefr
             </tr>
           </thead>
           <tbody className="divide-y divide-[#D3DAD9]/70 text-xs">
-            {rows.map((u) => {
+            {filtered.map((u) => {
               const patch = edits[u.id] || {};
               const roleVal = 'role' in patch ? patch.role : u.role;
               const deptVal = 'department' in patch ? patch.department : (u.department ?? '');
@@ -474,7 +561,15 @@ function UserAccessPanel({ rows, roleDefs, adminRoles, departments, meId, onRefr
                 </tr>
               );
             })}
-            {!rows.length && <Empty cols={6} />}
+            {!filtered.length && (
+              <tr>
+                <td colSpan={6} className="py-8 text-center text-xs text-[#44444E]">
+                  {rows.length
+                    ? <>No users match <strong className="text-[#37353E]">{query.trim() || 'your filters'}</strong> — try different criteria.</>
+                    : 'No records.'}
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>

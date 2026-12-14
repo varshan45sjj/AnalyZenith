@@ -368,6 +368,14 @@ class UserViewSet(viewsets.ReadOnlyModelViewSet):
     permission_classes = PERMISSION
 
     def get_queryset(self):
+        # The internal directory (emails, employee codes, availability,
+        # performance metrics) is for staff only. Clients and anonymous
+        # callers get 403 — the one client-facing consumer of /users/
+        # (Reports "Employee performance" tab) is internalOnly and is never
+        # rendered for Clients.
+        caller = self.request.user
+        if not caller.is_authenticated or role_name(caller) == 'Client':
+            raise PermissionDenied('The internal user directory is not available for this role.')
         qs = super().get_queryset()
         # Real performance: assigned vs completed tasks per user (Team roster).
         # Aliases avoid clashing with the reverse relation name `tasks_assigned`.

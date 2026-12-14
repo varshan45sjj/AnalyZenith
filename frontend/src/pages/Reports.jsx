@@ -48,22 +48,25 @@ export default function Reports() {
   useEffect(() => {
     let alive = true;
     setLoading(true);
+    // Core data first; /users/ (internal directory) is fetched separately so
+    // a 403 for Client callers cannot blank the whole report page.
     Promise.all([
       getRequest('/projects/'),
       getRequest('/tasks/'),
       getRequest(`/budgets/${activeProject?.id ? `?project=${activeProject.id}` : ''}`),
-      getRequest('/users/'),
     ])
-      .then(([p, t, b, u]) => {
+      .then(([p, t, b]) => {
         if (!alive) return;
         const pick = (x) => (Array.isArray(x) ? x : x.results || []);
         setProjects(pick(p));
         setTasks(pick(t));
         setBudgets(pick(b));
-        setUsers(pick(u));
       })
-      .catch(() => { if (alive) { setProjects([]); setTasks([]); setBudgets([]); setUsers([]); } })
+      .catch(() => { if (!alive) return; setProjects([]); setTasks([]); setBudgets([]); })
       .finally(() => { if (alive) setLoading(false); });
+    getRequest('/users/')
+      .then((u) => { if (alive) setUsers(Array.isArray(u) ? u : u.results || []); })
+      .catch(() => { if (alive) setUsers([]); });
     return () => { alive = false; };
   }, [activeProject?.id]);
 

@@ -1,19 +1,28 @@
-# Project Management Platform — Database Layer (Django)
+# AnalyZenith — Backend (Django + DRF)
 
-Domain schema for the 5-domain project management platform: Identity/RBAC, Project Hub,
-Finance & Resources, Execution/QA/Ops, and Notifications/Reports.
+Django/DRF/MySQL backend for the AnalyZenith project-management platform: Identity/RBAC,
+Project Hub, Finance & Resources, Execution/QA/Ops, and Notifications/Reports — exposed
+as a JSON API consumed by the React SPA in `frontend/`.
 
 ## Layout
 
 ```
 backend/
 ├── core/            # Django project (settings, urls, wsgi)
-├── accounts/        # Domain A — Role, Department, User (custom), AuditLog
+├── api/             # DRF layer — all viewsets, RBAC guards, auth endpoints
+├── accounts/        # Domain A — Role, User (custom), Department, AuditLog,
+│                    #            Attendance (accounts_attendance),
+│                    #            ClientProfile (accounts_clientprofile)
 ├── projects/        # Domain B — Project, ProjectDepartment (M:N), ProjectDocument
-├── finance/         # Domain C — Budget, DepartmentAllocation, Expense, ExtraFundsRequest
-├── resources/       # Domain C — ResourceAllocation
+│                    #            + signals → stored departments_involved
+├── finance/         # Domain C — Budget, DepartmentAllocation, Expense,
+│                    #            ExtraFundsRequest, CostHistory (finance_costhistory)
+├── resources/       # Domain C — ResourceAllocation + signals → stored workload_pct
 ├── tasks/           # Domain D — Milestone, Task (self-FK subtasks), TaskDependency,
-│                    #            TaskComment, TaskCompletionReport
+│                    #            TaskComment, TaskCompletionReport, TaskAttachment,
+│                    #            TaskActivity (tasks_taskactivity),
+│                    #            MilestoneChangeRequest (tasks_milestonechangerequest)
+│                    #            + signals → stored performance_pct
 ├── development/     # Domain D — DailyUpdate
 ├── quality/         # Domain D — TestCase, BugReport
 ├── deployments/     # Domain D — Deployment
@@ -21,31 +30,129 @@ backend/
 ├── notifications/   # Domain E — Notification
 ├── reports/         # Domain E — SavedReport
 └── scripts/
-    ├── verify_relations.py   # 30-check smoke test over every join in the spec
-    └── list_tables.py        # prints all created tables
+    ├── reset_and_seed.py      # clean-slate reset + seed (wipes ALL tables incl. new ones)
+    ├── verify_relations.py    # 30-check smoke test over every join in the spec
+    ├── setup_mysql.py         # creates DB + app user (needs MYSQL_ROOT_PASSWORD)
+    ├── create_admin.py        # creates an admin user (needs ADMIN_PASSWORD)
+    └── list_tables.py         # prints all created tables
 ```
 
 ## Setup
 
-```bash
-pip install -r requirements.txt
-set DJANGO_SECRET_KEY=<generate-a-secret>
-set DB_PASSWORD=<database-password>
-python manage.py migrate
-python manage.py createsuperuser      # optional, for admin
-python manage.py runserver            # http://127.0.0.1:8000
+> **Use the project venv** — never the system Python. `requirements.txt` pins
+> `Django>=4.2,<5.0`; installing packages for other projects into system Python
+> repeatedly swapped Django to 6.x and broke this app (`CheckConstraint(check=...)`
+> was removed in Django 6).
+
+```powershell
+# one-time: create the venv at the repo root (already git-ignored)
+cd <repo-root>
+python -m venv venv
+venv\Scripts\python.exe -m pip install -r backend\requirements.txt mysqlclient==2.2.7
+
+# every session
+cd backend
+$env:DJANGO_SECRET_KEY = '<generate-a-secret>'
+$env:DB_PASSWORD       = '<database-password>'
+..\venv\Scripts\python.exe manage.py migrate
+..\venv\Scripts\python.exe manage.py runserver 0.0.0.0:8000
 ```
 
 The backend also accepts `DB_NAME`, `DB_HOST`, `DB_PORT`, and `DB_USER`.
 `scripts/setup_mysql.py` requires `MYSQL_ROOT_PASSWORD`; `scripts/create_admin.py`
 requires `ADMIN_PASSWORD` and accepts an optional `ADMIN_EMAIL`.
 
+Clean-slate reset + reseed (12 seeded accounts, wipes the new tables too):
+
+```powershell
+..\venv\Scripts\python.exe scripts\reset_and_seed.py
+```
+
 Verify every relation in the spec's join map:
 
-```bash
-Get-Content -Raw scripts\verify_relations.py | python manage.py shell   # PowerShell
-python manage.py shell < scripts/verify_relations.py                    # bash
+```powershell
+Get-Content -Raw scripts\verify_relations.py | ..\venv\Scripts\python.exe manage.py shell
 ```
+
+## API
+
+Base URL: `http://127.0.0.1:8000/api` — token auth (`Authorization: Token …`).
+
+### Session & self-service
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/auth/login/` | `{email, password}` → `{token, user}` |
+| GET | `/auth/me/` | session restore / profile |
+| POST | `/auth/logout/` | invalidates the presented token |
+| PATCH | `/accounts/me/status/` | self availability flag |
+| PATCH | `/accounts/me/password/` | self-service password change (all roles): verifies current password, 8–128 chars, must differ from current; audit-logged; session survives |
+| GET/POST | `/accounts/me/attendance/` | My Day check-in / check-out |
+
+### Resource routers (DRF ViewSets)
+
+| Group | Endpoints |
+|---|---|
+| Identity | `/roles/`, `/departments/`, `/users/`, `/team/`, `/clients/`, `/audit-logs/` |
+| Admin | `/admin/users/`, `/admin/roles/`, `/users/<id>/employee-id/` |
+| Projects | `/projects/`, `/my-projects/`, `/project-documents/`, `/stats/` |
+| Project sub-resources | `/projects/<id>/milestones/`, `/projects/<id>/deliverables/`, `/projects/<id>/budget/` |
+| Finance | `/budgets/` (+`/budgets/<id>/approve/`), `/expenses/`, `/extra-funds/`, `/cost-history/` |
+| Resources | `/allocations/` |
+| Tasks | `/tasks/` (+ sub-actions below), `/task-attachments/`, `/task-dependencies/` |
+| QA / Ops | `/daily-updates/`, `/test-cases/`, `/bugs/`, `/deployments/`, `/incidents/` |
+| Workflow | `/milestones/`, `/milestone-change-requests/`, `/attendance/` |
+| Comms | `/notifications/` (+`mark-read`, `mark-all-read`), `/reports/` |
+
+### Task actions
+
+| Method | Path | Notes |
+|---|---|---|
+| GET/POST | `/tasks/<id>/comments/` | thread |
+| GET | `/tasks/<id>/activity/` | full activity feed (`tasks_taskactivity`) |
+| PATCH | `/tasks/<id>/progress/` | progress %; completing syncs assignee performance |
+| PATCH | `/tasks/<id>/due-date/` | due-date change |
+| POST | `/tasks/<id>/complete/` | completion report: **text OR file OR both** + valid `git_commit_id` (multipart) |
+| PATCH/POST | `/tasks/<id>/transfer/` | reassign — Admin / Manager / Dept Head only |
+
+## RBAC
+
+Class-level `PERMISSION = [AllowAny]` (SPA sends its own token); **authorization is
+enforced inside each view action**, so every route is checked per role regardless of
+how it is called. Admin surfaces use `IsAdmin`.
+
+Rules enforced in code:
+
+- `/users/` (internal directory) → **403 for Clients and anonymous callers**; staff-only.
+- `/team/` → excludes Clients; an Employee only sees teammates from their own projects.
+- `/admin/users/`, `/admin/roles/`, audit surfaces → **Admin only**; all admin changes
+  (user create/update/disable, role permission edits, employee-ID changes) are audit-logged.
+- Budget: **one budget per project**; create/edit → Admin / Manager / Dept Head
+  (**Employee 403**); all money is ₹ INR (`en-IN` formatting client-side).
+- Milestones & deliverables: direct edit → Admin / Manager / Dept Head.
+  Employee / Team Lead submit a **change request** → notifies PM / Dept Head →
+  applied automatically on approval.
+- Task transfer → Admin / Manager / Dept Head only.
+- Password self-change is open to **every** role (see `/accounts/me/password/`).
+
+## Stored metrics (denormalized, kept in sync by signals)
+
+| Column | Table | Synced by |
+|---|---|---|
+| `departments_involved` | `projects_project` | `projects/signals.py` (incl. Department-rename rewrite) |
+| `performance_pct` (+`tasks_assigned`, `tasks_completed`) | `accounts_user` | `tasks/signals.py` (status/progress changes, assignee pre_save) |
+| `workload_pct` | `accounts_user` | `resources/signals.py` (allocation create/edit/delete) |
+
+Serializers read these stored columns directly (no per-request recomputation).
+Migrations `accounts/0004` and `projects/0006` backfill existing rows.
+
+## Activity & notifications
+
+- `log_task_activity()` writes an `tasks_taskactivity` row for **every** task action
+  (create, status, progress, due-date, transfer, comment, completion, attachment…).
+- `notify()` creates in-app notifications (bell + center), `link_url = /tasks/<id>`.
+- `log_task_activity()`, `notify()` and `_audit()` are **best-effort** — they can never
+  block or fail the main action.
 
 ## Key design decisions
 
@@ -58,7 +165,8 @@ python manage.py shell < scripts/verify_relations.py                    # bash
   (audit, reporters, approvers), `CASCADE` for owned children (tasks, comments, budget lines).
 - **Junction tables** (`ProjectDepartment`) are explicit models with
   `UNIQUE` constraints; `TaskDependency` additionally forbids self-dependency via
-  `CheckConstraint`.
+  `CheckConstraint` (**note:** `check=` kwarg — stays on Django 4.2; upgrading to 6.x
+  requires `condition=`).
 - **Dynamic completion**: `projects_project.completion_percentage` is recomputed by
   `tasks/signals.py` on every Task `post_save`/`post_delete`
   (`completed_tasks / total_tasks * 100`).
@@ -67,8 +175,7 @@ python manage.py shell < scripts/verify_relations.py                    # bash
   dev and on PostgreSQL for production without changes.
 - **Indexes** on hot paths: user email, task status/priority/assignee,
   notification `(recipient, is_read)`, audit `(target_model, target_id)`.
-- DRF + CORS enabled in settings for the upcoming React frontend
-  (Vite dev server on `:5173` is allow-listed).
+- DRF + CORS enabled (Vite dev server on `:5173` is allow-listed).
 
 ## Spec → model quick reference
 
@@ -78,6 +185,8 @@ python manage.py shell < scripts/verify_relations.py                    # bash
 | `departments_department` | `accounts.Department` |
 | `accounts_user` | `accounts.User` |
 | `accounts_auditlog` | `accounts.AuditLog` |
+| `accounts_attendance` | `accounts.Attendance` |
+| `accounts_clientprofile` | `accounts.ClientProfile` |
 | `projects_project` | `projects.Project` |
 | `projects_projectdepartment` | `projects.ProjectDepartment` |
 | `projects_projectdocument` | `projects.ProjectDocument` |
@@ -85,12 +194,15 @@ python manage.py shell < scripts/verify_relations.py                    # bash
 | `finance_departmentallocation` | `finance.DepartmentAllocation` |
 | `finance_expense` | `finance.Expense` |
 | `finance_extrafundsrequest` | `finance.ExtraFundsRequest` |
+| `finance_costhistory` | `finance.CostHistory` |
 | `resources_resourceallocation` | `resources.ResourceAllocation` |
 | `tasks_milestone` | `tasks.Milestone` |
+| `tasks_milestonechangerequest` | `tasks.MilestoneChangeRequest` |
 | `tasks_task` | `tasks.Task` |
 | `tasks_taskdependency` | `tasks.TaskDependency` |
 | `tasks_taskcomment` | `tasks.TaskComment` |
 | `tasks_taskcompletionreport` | `tasks.TaskCompletionReport` |
+| `tasks_taskactivity` | `tasks.TaskActivity` |
 | `development_dailyupdate` | `development.DailyUpdate` |
 | `quality_testcase` | `quality.TestCase` |
 | `quality_bugreport` | `quality.BugReport` |
@@ -98,3 +210,12 @@ python manage.py shell < scripts/verify_relations.py                    # bash
 | `monitoring_incident` | `monitoring.Incident` |
 | `notifications_notification` | `notifications.Notification` |
 | `reports_savedreport` | `reports.SavedReport` |
+
+## Checks
+
+```powershell
+..\venv\Scripts\python.exe manage.py check          # system check
+..\venv\Scripts\python.exe manage.py runserver      # dev server
+# ad-hoc full API sweep: 60 endpoint + RBAC assertions (login, CRUD, RBAC matrix,
+# progress/transfer/complete, budgets, admin403s, notifications, …)
+```

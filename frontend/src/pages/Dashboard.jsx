@@ -9,7 +9,7 @@ const PROGRESS_BARS = ['#715A5A', '#44444E', 'rgba(113,90,90,0.75)'];
 const fmtDue = (d) => new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 
 export default function Dashboard() {
-  const { navigate, role, myProjects, openProjectWizard, workload } = useApp();
+  const { navigate, role, myProjects, setActiveProject, openProjectWizard, workload } = useApp();
   const [pageIdx, setPageIdx] = useState(0);
   const [taskStats, setTaskStats] = useState({}); // project_id -> {total, done}
   const [taskRows, setTaskRows] = useState([]);   // raw rows → upcoming deadlines
@@ -48,6 +48,7 @@ export default function Dashboard() {
   // Live scope: the user's own projects (Project Switcher aware).
   // No static fallback — an empty workspace renders empty states below.
   const projects = myProjects.map((p) => ({
+    id: p.id,
     name: p.name, code: p.project_code, status: p.status, my_role: p.my_role,
     given: taskStats[p.id]?.total ?? p.tasks_total ?? 0,
     completed: taskStats[p.id]?.done ?? 0,
@@ -57,10 +58,17 @@ export default function Dashboard() {
   const safeIdx = Math.min(pageIdx, pageCount - 1);
   const slice = projects.slice(safeIdx * perPage, safeIdx * perPage + perPage);
 
+  // Tapping a summary / progress card scopes to that project and opens its page
+  const openProject = (id) => {
+    if (id) setActiveProject(id);
+    navigate('project');
+  };
+
   // Live Given/Completed for the rings + progress bars
   const pctOf = (p) => (p.given > 0 ? Math.round((p.completed / p.given) * 100) : 0);
-  const rings = projects.slice(0, 2).map((p) => ({ name: p.code || p.name, pct: pctOf(p), given: p.given, completed: p.completed }));
+  const rings = projects.slice(0, 2).map((p) => ({ id: p.id, name: p.code || p.name, pct: pctOf(p), given: p.given, completed: p.completed }));
   const progressList = projects.slice(0, 3).map((p, i) => ({
+    id: p.id,
     name: p.name, pct: pctOf(p), given: p.given, completed: p.completed, bar: PROGRESS_BARS[i % PROGRESS_BARS.length],
   }));
 
@@ -145,7 +153,8 @@ export default function Dashboard() {
               const pct = p.given > 0 ? Math.round((p.completed / p.given) * 100) : 0;
               return (
                 <div
-                  key={p.name} onClick={() => navigate('project')}
+                  key={p.id} onClick={() => openProject(p.id)}
+                  title={`Open ${p.name}`}
                   className="cursor-pointer p-3.5 rounded-xl border border-[#37353E]/12 bg-[#D3DAD9]/20 hover:border-[#715A5A] transition-all flex flex-col justify-between space-y-2.5"
                 >
                   <div>
@@ -214,7 +223,8 @@ export default function Dashboard() {
             )}
             {rings.map((r, i) => (
               <div
-                key={r.name} onClick={() => navigate('project')}
+                key={r.id} onClick={() => openProject(r.id)}
+                title={`Open ${r.name}`}
                 className="cursor-pointer p-4 rounded-xl border border-[#37353E]/12 bg-[#D3DAD9]/20 hover:border-[#715A5A]/50 transition-all flex flex-col items-center text-center space-y-2.5"
               >
                 <p className="text-xs font-bold text-[#37353E]">{r.name}</p>
@@ -291,9 +301,9 @@ export default function Dashboard() {
               </p>
             )}
             {progressList.map((p) => (
-              <div key={p.name} className="space-y-1.5">
+              <div key={p.id} onClick={() => openProject(p.id)} title={`Open ${p.name}`} className="space-y-1.5 cursor-pointer group">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-bold text-[#37353E]">{p.name}</span>
+                  <span className="font-bold text-[#37353E] group-hover:text-[#715A5A]">{p.name}</span>
                   <span className="font-bold text-[#715A5A]">{p.pct}%</span>
                 </div>
                 <ProgressBar pct={p.pct} color={p.bar} />

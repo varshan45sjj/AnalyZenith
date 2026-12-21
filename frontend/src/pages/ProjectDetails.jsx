@@ -40,7 +40,7 @@ const EmptyList = ({ text = 'None added yet.' }) => (
 );
 
 export default function ProjectDetails() {
-  const { navigate, role, showToast, activeProject, myProjects, openProjectWizard, refreshProjects } = useApp();
+  const { navigate, role, showToast, activeProject, setActiveProject, myProjects, openProjectWizard, refreshProjects } = useApp();
   const [tab, setTab] = useState('milestones');
 
   // Live records from MySQL — never seeded with mock values
@@ -53,6 +53,8 @@ export default function ProjectDetails() {
   const [savingDue, setSavingDue] = useState(false);
   const [dueDraft, setDueDraft] = useState('');
   const [savingStatus, setSavingStatus] = useState(false);
+  // Overall view: spent-to-date per project_code (from role-scoped /api/budgets/)
+  const [spentByCode, setSpentByCode] = useState({});
 
   // Deliverables (projects_projectdocument)
   const [docs, setDocs] = useState([]);
@@ -87,8 +89,25 @@ export default function ProjectDetails() {
   const [requests, setRequests] = useState([]);
   const [reviewBusy, setReviewBusy] = useState(null);
 
-  // Real project from the Project Switcher
-  const live = activeProject || myProjects[0] || null;
+  // Real project from the Project Switcher — null while "All Projects" is selected
+  const live = activeProject || null;
+  const showOverall = !live && myProjects.length > 0;
+
+  // Overall view: budget spend per project (Budget rows are RBAC-scoped)
+  useEffect(() => {
+    if (live?.id || !myProjects.length) { setSpentByCode({}); return undefined; }
+    let alive = true;
+    getRequest('/budgets/')
+      .then((rows) => {
+        if (!alive) return;
+        const list = Array.isArray(rows) ? rows : rows.results || [];
+        const map = {};
+        list.forEach((b) => { map[b.project_code] = Number(b.spent_amount || 0); });
+        setSpentByCode(map);
+      })
+      .catch(() => { if (alive) setSpentByCode({}); });
+    return () => { alive = false; };
+  }, [live?.id, myProjects.length]);
 
   // Load the project's tasks (Project Switcher aware)
   useEffect(() => {
@@ -294,7 +313,7 @@ export default function ProjectDetails() {
   };
 
   // ── Clean slate: 0 projects — nothing to render but an empty state ──────
-  if (!live) {
+  if (!myProjects.length) {
     return (
       <div className="bg-white rounded-2xl border border-[#37353E]/15 shadow-sm p-8 sm:p-12 text-center space-y-4">
         <span className="inline-flex w-12 h-12 rounded-2xl bg-[#D3DAD9]/50 items-center justify-center mx-auto">
@@ -314,6 +333,102 @@ export default function ProjectDetails() {
             <FolderPlus className="w-4 h-4" /> Create New Project
           </button>
         )}
+      </div>
+    );
+  }
+
+  // ── "All Projects" scope: overall view — one card per project in scope ──
+  // Card fields: name · PM · budget · spent · overall progress · start ·
+  // deadline · given tasks · completed tasks. Select a card to drill in.
+  if (showOverall) {
+    return (
+      <div className="space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+          <div>
+            <h2 className="text-lg sm:text-xl font-bold text-[#37353E]">Overall Project View</h2>
+            <p className="text-xs text-[#44444E]">
+              All {myProjects.length} project{myProjects.length === 1 ? '' : 's'} in your scope —
+              budget, spend, progress, and deadlines at a glance. Select a card to open its details.
+            </p>
+          </div>
+          {canCreateProject(role) && (
+            <button
+              type="button"
+              onClick={openProjectWizard}
+              title="Create New Project (Admin & Manager only)"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-[#715A5A] hover:bg-[#5E4A4A] text-white shadow-xs transition-all"
+            >
+              <FolderPlus className="w-3.5 h-3.5" />
+              <span>Create New Project</span>
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {myProjects.map((p) => {
+            const budget = p.budget_total != null && p.budget_total !== '' ? Number(p.budget_total) : null;
+            const spent = budget != null ? (spentByCode[p.project_code] ?? 0) : null;
+            const pct = Math.round(p.completion_percentage ?? 0);
+            return (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => setActiveProject(p.id)}
+                title={`Open ${p.name}`}
+                className="text-left p-4 rounded-2xl bg-white border border-[#37353E]/15 shadow-sm hover:border-[#715A5A] hover:shadow-md transition-all space-y-3.5"
+              >
+                <div className="flex items-start justify-between gap-2.5">
+                  <div className="min-w-0">
+                    <span className="font-mono text-[10px] font-bold text-[#715A5A]">{p.project_code}</span>
+                    <p className="text-sm font-bold text-[#37353E] truncate mt-0.5">{p.name}</p>
+                    <p className="text-[11px] text-[#44444E] truncate mt-0.5">
+                      PM: <strong className="text-[#37353E]">{p.manager_name || 'Not assigned'}</strong>
+                    </p>
+                  </div>
+                  <span className={`shrink-0 inline-flex items-center gap-1.5 pl-2 pr-2 py-0.5 rounded-full border text-[10px] font-bold ${STATUS_STYLES[p.status]?.cls || STATUS_STYLES['Initiation'].cls}`}>
+                    <span className={`w-1.5 h-1.5 rounded-full ${STATUS_STYLES[p.status]?.dot || 'bg-slate-400'}`} />
+                    {p.status}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="p-2 rounded-xl bg-[#D3DAD9]/30 border border-[#37353E]/10 text-center">
+                    <p className="text-xs font-bold text-[#37353E] truncate">{budget != null ? fmtINR(budget) : '—'}</p>
+                    <p className="text-[10px] text-[#44444E]">Budget</p>
+                  </div>
+                  <div className="p-2 rounded-xl bg-[#D3DAD9]/30 border border-[#37353E]/10 text-center">
+                    <p className="text-xs font-bold text-[#715A5A] truncate">{spent != null ? fmtINR(spent) : '—'}</p>
+                    <p className="text-[10px] text-[#44444E]">Spent</p>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-[#44444E]">Overall Progress</span>
+                    <span className="font-bold text-[#37353E]">{pct}%</span>
+                  </div>
+                  <ProgressBar pct={pct} h="h-2" />
+                </div>
+
+                <div className="flex items-center justify-between gap-2 text-[11px] text-[#44444E]">
+                  <span className="flex items-center gap-1 truncate">
+                    <Calendar className="w-3 h-3 text-[#715A5A] shrink-0" />
+                    Start: <strong className="text-[#37353E]">{fmtDate(p.start_date)}</strong>
+                  </span>
+                  <span className="flex items-center gap-1 truncate">
+                    <CalendarCheck2 className="w-3 h-3 text-[#715A5A] shrink-0" />
+                    Due: <strong className="text-[#37353E]">{fmtDate(p.target_end_date)}</strong>
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-[#D3DAD9]/70 text-[11px]">
+                  <span className="text-[#44444E]">Given Tasks: <strong className="text-[#37353E]">{p.tasks_total ?? 0}</strong></span>
+                  <span className="text-[#44444E]">Completed: <strong className="text-[#715A5A]">{p.tasks_completed ?? 0}</strong></span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
       </div>
     );
   }

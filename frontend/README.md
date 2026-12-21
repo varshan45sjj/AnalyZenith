@@ -60,7 +60,7 @@ Deep links work on refresh (path parser in `ui.jsx`); the sidebar just calls `na
 |---|---|
 | `/` , `/dashboard` | Dashboard |
 | `/project` | Project Details (active project from the switcher) — with **All Projects** scope it renders the **Overall Project View**: one card per project (name, PM, budget, spent, progress, start/due, given/completed tasks, latest task-activity summary); tap a card to drill in |
-| `/tasks` , `/tasks/:id` | Task list / Task Details |
+| `/tasks` , `/tasks/:id` | Task list / Task Details — clicking a task card in Project Details or a Dashboard "Upcoming Deadlines" row opens **that** task at `/tasks/:id` |
 | `/team` , `/team/:id` | Team list / member profile |
 | `/budget` | Budget Details |
 | `/reports` | Reports & Analytics |

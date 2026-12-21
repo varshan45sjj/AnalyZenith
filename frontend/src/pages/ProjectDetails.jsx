@@ -649,8 +649,8 @@ export default function ProjectDetails() {
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
               {tasks.map((t) => (
                 <button
-                  key={t.id} type="button" onClick={() => navigate('task')}
-                  title="Open Task Details"
+                  key={t.id} type="button" onClick={() => navigate('task', t.id)}
+                  title={`Open ${t.task_code} in Task Details`}
                   className="text-left p-3 rounded-xl border border-[#37353E]/12 bg-white hover:border-[#715A5A] transition-all"
                 >
                   <div className="flex items-center justify-between gap-2">

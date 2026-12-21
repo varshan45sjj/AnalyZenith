@@ -82,7 +82,8 @@ export default function Dashboard() {
       meta: `Due ${fmtDue(t.due_date)} · ${t.assignee_name || 'Unassigned'}`,
       tag: t.priority,
       tone: ['Critical', 'High'].includes(t.priority) ? 'rose' : 'amber',
-      target: 'task',
+      // Open THAT task (not the default one) — navigate() takes {page, id}.
+      target: { page: 'task', id: t.id },
     }));
 
   const mayCreate = canCreateProject(role);

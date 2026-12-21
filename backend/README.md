@@ -62,7 +62,9 @@ The backend also accepts `DB_NAME`, `DB_HOST`, `DB_PORT`, and `DB_USER`.
 `scripts/setup_mysql.py` requires `MYSQL_ROOT_PASSWORD`; `scripts/create_admin.py`
 requires `ADMIN_PASSWORD` and accepts an optional `ADMIN_EMAIL`.
 
-Clean-slate reset + reseed (12 seeded accounts, wipes the new tables too):
+Clean-slate reset + reseed (12 seeded accounts, wipes the new tables too).
+Accounts are created in list order and receive flat sequence IDs
+(`EMP-0001`…`EMP-0012`) — no `LGN-ADM`/`LGN-MGR`/`LGN-CLI` sub-categories:
 
 ```powershell
 ..\venv\Scripts\python.exe scripts\reset_and_seed.py
@@ -159,6 +161,11 @@ Migrations `accounts/0004` and `projects/0006` backfill existing rows.
 
 - **Custom user model** `accounts.User` (`AUTH_USER_MODEL`), UUID PK, login by `email`,
   `employee_code` unique. Must be set before first migration — already done.
+  IDs are drawn from **one flat sequence** `EMP-0001, EMP-0002, …`
+  (`accounts.models.next_employee_code()`) — no per-role sub-categories: the seed,
+  `POST /admin/users/` (blank/omitted field) and `POST /clients/` all share the same
+  pool, assigned max+1 so deleted IDs are never reissued. Manual override stays
+  possible via `PATCH /users/<id>/employee-id/` or the inline User Access editor.
 - **Circular FK** `Department.head -> User` and `User.department -> Department` resolved
   with a string reference (`'accounts.User'`) inside the same app.
 - **on-delete semantics** follow the spec exactly: `PROTECT` for role/user references that

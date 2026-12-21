@@ -342,10 +342,10 @@ function UserAccessPanel({ rows, roleDefs, adminRoles, departments, meId, onRefr
     }
     setBusyId('new');
     try {
-      await postRequest('/admin/users/', {
+      const created = await postRequest('/admin/users/', {
         full_name: draft.full_name.trim(),
         email: draft.email.trim(),
-        employee_code: draft.employee_code.trim() || `EMP-${Date.now().toString().slice(-6)}`,
+        employee_code: draft.employee_code.trim(), // blank → backend assigns EMP-00XX
         password: draft.password,
         role: draft.role,
         department: draft.department || null,
@@ -353,7 +353,7 @@ function UserAccessPanel({ rows, roleDefs, adminRoles, departments, meId, onRefr
       });
       setDraft({ full_name: '', email: '', employee_code: '', password: '', role: '', department: '', designation: '' });
       setAdding(false);
-      showToast('User created and audit-logged.');
+      showToast(`User created · ID ${created?.employee_code || 'assigned'} · audit-logged.`);
       onRefresh();
     } catch (err) { showToast(errText(err)); }
     finally { setBusyId(null); }
@@ -419,7 +419,7 @@ function UserAccessPanel({ rows, roleDefs, adminRoles, departments, meId, onRefr
         <form onSubmit={createUser} className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-4 gap-2 rounded-xl border border-[#37353E]/15 bg-[#D3DAD9]/20 p-3">
           <input placeholder="Full name *" value={draft.full_name} onChange={(e) => setDraft((d) => ({ ...d, full_name: e.target.value }))} className={inputCls} />
           <input placeholder="Email *" value={draft.email} onChange={(e) => setDraft((d) => ({ ...d, email: e.target.value }))} className={inputCls} />
-          <input placeholder="Employee ID" value={draft.employee_code} onChange={(e) => setDraft((d) => ({ ...d, employee_code: e.target.value }))} className={inputCls} />
+          <input placeholder="Employee ID (blank = auto EMP-00XX)" value={draft.employee_code} onChange={(e) => setDraft((d) => ({ ...d, employee_code: e.target.value }))} className={inputCls} title="Leave blank to get the next ID in the sequence" />
           <input placeholder="Designation" value={draft.designation} onChange={(e) => setDraft((d) => ({ ...d, designation: e.target.value }))} className={inputCls} />
           <select value={draft.role} onChange={(e) => setDraft((d) => ({ ...d, role: e.target.value }))} className={inputCls}>
             <option value="">Role *</option>

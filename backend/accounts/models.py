@@ -135,6 +135,26 @@ class User(AbstractBaseUser, PermissionsMixin):
         return f'{self.full_name} <{self.email}>'
 
 
+def next_employee_code():
+    """Next flat sequence ID: EMP-0001, EMP-0002, … — no role sub-categories.
+
+    One shared counter for every role (Admin, Manager, Client, Employee all
+    draw from the same pool). Uses max+1 rather than first-free so a deleted
+    row's ID is never reissued; the trailing loop covers any manual code that
+    already occupies the slot.
+    """
+    import re
+    highest = 0
+    for code in User.objects.values_list('employee_code', flat=True):
+        m = re.search(r'EMP-(\d+)$', code or '')
+        if m:
+            highest = max(highest, int(m.group(1)))
+    n = highest + 1
+    while User.objects.filter(employee_code=f'EMP-{n:04d}').exists():
+        n += 1
+    return f'EMP-{n:04d}'
+
+
 class AuditLog(models.Model):
     """Immutable-ish audit trail; actor SET NULL keeps history when users are removed."""
 

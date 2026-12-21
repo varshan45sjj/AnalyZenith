@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'core.settings')
 django.setup()
 
-from accounts.models import AuditLog, Attendance, ClientProfile, Department, Role, User  # noqa: E402
+from accounts.models import AuditLog, Attendance, ClientProfile, Department, Role, User, next_employee_code  # noqa: E402
 from deployments.models import Deployment  # noqa: E402
 from development.models import DailyUpdate  # noqa: E402
 from finance.models import Budget, CostHistory, Expense  # noqa: E402
@@ -148,26 +148,29 @@ for name, code, desc in DEPARTMENTS:
     print(f'  dept  {name} ({code})')
 
 # -- 4. the 12 reference accounts -----------------------------------------
-# role,             email,                             password,       code,         full_name,            designation,                   dept
+# Employee IDs come from the shared flat sequence (EMP-0001, EMP-0002, …)
+# assigned in row order — no LGN-ADM / LGN-MGR / LGN-CLI sub-categories.
+# role,             email,                             password,       full_name,            designation,                   dept
 ACCOUNTS = [
-    ('Admin',           'rajeshwari.iyer@analyzenith.com',  'Admin@1234',   'LGN-ADM',    'Rajeshwari Iyer',    'Platform Administrator',      None),
-    ('Manager',         'arjun.mehta@analyzenith.com',      'Manager@1234', 'LGN-MGR-1',  'Arjun Mehta',        'Project Manager',             'ENG'),
-    ('Manager',         'kavya.nair@analyzenith.com',       'Manager@1234', 'LGN-MGR-2',  'Kavya Nair',         'Project Manager',             'ENG'),
-    ('Department Head', 'vikram.s@analyzenith.com',         'DeptHead@1234','LGN-DEP-1',  'Vikram Subramanian', 'Engineering Department Head', 'ENG'),
-    ('Department Head', 'meera.deshmukh@analyzenith.com',   'DeptHead@1234','LGN-DEP-2',  'Meera Deshmukh',     'QA Department Head',          'QA'),
-    ('Employee',        'karthik.rajan@analyzenith.com',    'Emp@1234',     'LGN-EMP-1',  'Karthik Rajan',      'Software Engineer',           'ENG'),
-    ('Employee',        'priya.kapoor@analyzenith.com',     'Emp@1234',     'LGN-EMP-2',  'Priya Kapoor',       'Software Engineer',           'ENG'),
-    ('Employee',        'rohan.kulkarni@analyzenith.com',   'Emp@1234',     'LGN-EMP-3',  'Rohan Kulkarni',     'Software Engineer',           'ENG'),
-    ('Employee',        'ananya.sharma@analyzenith.com',    'Emp@1234',     'LGN-EMP-4',  'Ananya Sharma',      'QA Engineer',                 'QA'),
-    ('Employee',        'siddharth.menon@analyzenith.com',  'Emp@1234',     'LGN-EMP-5',  'Siddharth Menon',    'UI/UX Designer',              'DSN'),
-    ('Client',          'david.chen@acmecorp.com',          'Client@1234',  'LGN-CLI-1',  'David Chen',         'Client Stakeholder',          None),
-    ('Client',          'sarah.jenkins@globex.com',         'Client@1234',  'LGN-CLI-2',  'Sarah Jenkins',      'Client Stakeholder',          None),
+    ('Admin',           'rajeshwari.iyer@analyzenith.com',  'Admin@1234',   'Rajeshwari Iyer',    'Platform Administrator',      None),
+    ('Manager',         'arjun.mehta@analyzenith.com',      'Manager@1234', 'Arjun Mehta',        'Project Manager',             'ENG'),
+    ('Manager',         'kavya.nair@analyzenith.com',       'Manager@1234', 'Kavya Nair',         'Project Manager',             'ENG'),
+    ('Department Head', 'vikram.s@analyzenith.com',         'DeptHead@1234','Vikram Subramanian', 'Engineering Department Head', 'ENG'),
+    ('Department Head', 'meera.deshmukh@analyzenith.com',   'DeptHead@1234','Meera Deshmukh',     'QA Department Head',          'QA'),
+    ('Employee',        'karthik.rajan@analyzenith.com',    'Emp@1234',     'Karthik Rajan',      'Software Engineer',           'ENG'),
+    ('Employee',        'priya.kapoor@analyzenith.com',     'Emp@1234',     'Priya Kapoor',       'Software Engineer',           'ENG'),
+    ('Employee',        'rohan.kulkarni@analyzenith.com',   'Emp@1234',     'Rohan Kulkarni',     'Software Engineer',           'ENG'),
+    ('Employee',        'ananya.sharma@analyzenith.com',    'Emp@1234',     'Ananya Sharma',      'QA Engineer',                 'QA'),
+    ('Employee',        'siddharth.menon@analyzenith.com',  'Emp@1234',     'Siddharth Menon',    'UI/UX Designer',              'DSN'),
+    ('Client',          'david.chen@acmecorp.com',          'Client@1234',  'David Chen',         'Client Stakeholder',          None),
+    ('Client',          'sarah.jenkins@globex.com',         'Client@1234',  'Sarah Jenkins',      'Client Stakeholder',          None),
 ]
 
 print('-- 4. accounts ------------------------------------------------------')
-for role_name, email, password, code, full_name, designation, dept_code in ACCOUNTS:
+for role_name, email, password, full_name, designation, dept_code in ACCOUNTS:
     role = Role.objects.get(name=role_name)
     dept = depts.get(dept_code) if dept_code else None
+    code = next_employee_code()          # EMP-0001, EMP-0002, … (flat pool)
     User.objects.create_user(
         email=email,
         password=password,          # hashed by UserManager.set_password
@@ -179,7 +182,7 @@ for role_name, email, password, code, full_name, designation, dept_code in ACCOU
         is_staff=(role_name == 'Admin'),
         is_superuser=(role_name == 'Admin'),
     )
-    print(f'  {role_name:<16} {full_name:<22} {email:<36} dept={dept_code or "-"}')
+    print(f'  {role_name:<16} {code:<10} {full_name:<22} {email:<36} dept={dept_code or "-"}')
 
 # department heads (Department.head is SET NULL when users are deleted)
 depts['ENG'].head = User.objects.get(email='vikram.s@analyzenith.com')
@@ -193,5 +196,5 @@ print(f'  projects={Project.objects.count()}  tasks={Task.objects.count()}  '
       f'users={User.objects.count()}  roles={Role.objects.count()}  '
       f'departments={Department.objects.count()}')
 print('  RESET DONE - logins:')
-for _, email, password, _, full_name, _, _ in ACCOUNTS:
+for _, email, password, full_name, _, _ in ACCOUNTS:
     print(f'    {email:<36} {password:<13} ({full_name})')

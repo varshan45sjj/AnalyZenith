@@ -5,7 +5,7 @@ from django.db import transaction
 from django.db.models import Sum
 from rest_framework import serializers
 
-from accounts.models import Attendance, AuditLog, ClientProfile, Department, Role, User
+from accounts.models import Attendance, AuditLog, ClientProfile, Department, Role, User, next_employee_code
 from deployments.models import Deployment
 from development.models import DailyUpdate
 from finance.models import Budget, CostHistory, DepartmentAllocation, Expense, ExtraFundsRequest
@@ -441,12 +441,9 @@ class NewClientInputSerializer(serializers.Serializer):
             raise serializers.ValidationError('Client role is not configured.')
 
         with transaction.atomic():
-            # Unique employee_code for the new client (CLI-<n>).
-            seq = User.objects.filter(employee_code__startswith='CLI-').count() + 1
-            code = f'CLI-{seq:04d}'
-            while User.objects.filter(employee_code=code).exists():
-                seq += 1
-                code = f'CLI-{seq:04d}'
+            # Flat sequence ID (EMP-0001, EMP-0002, …) — same pool as every
+            # other account; no CLI-/role sub-categories.
+            code = next_employee_code()
 
             user = User.objects.create_user(
                 email=validated_data['email'],
@@ -539,11 +536,14 @@ class AdminUserSerializer(serializers.ModelSerializer):
                   'role', 'role_name', 'department', 'department_name', 'is_active',
                   'availability', 'created_at']
         read_only_fields = ['id', 'role_name', 'department_name', 'availability', 'created_at']
+        # Blank/omitted → the backend assigns the next sequence ID (EMP-00XX).
+        extra_kwargs = {'employee_code': {'required': False, 'allow_blank': True}}
 
     def validate_employee_code(self, value):
         value = (value or '').strip()
         if not value:
-            raise serializers.ValidationError('Employee ID is required.')
+            # Auto-assigned in create() from the shared EMP-#### sequence.
+            return ''
         qs = User.objects.filter(employee_code=value)
         if self.instance is not None:
             qs = qs.exclude(pk=self.instance.pk)
@@ -566,6 +566,10 @@ class AdminUserSerializer(serializers.ModelSerializer):
         return value
 
     def create(self, validated_data):
+        code = (validated_data.get('employee_code') or '').strip()
+        if not code:
+            # Flat sequence for every role — no manual/sub-category codes.
+            validated_data['employee_code'] = next_employee_code()
         password = validated_data.pop('password', '') or ''
         user = User(**{k: v for k, v in validated_data.items() if k != 'password'})
         if password:
@@ -576,6 +580,9 @@ class AdminUserSerializer(serializers.ModelSerializer):
         return user
 
     def update(self, instance, validated_data):
+        if 'employee_code' in validated_data and not (validated_data.get('employee_code') or '').strip():
+            # Blank edit = keep the existing ID rather than clearing it.
+            validated_data.pop('employee_code')
         password = validated_data.pop('password', '') or ''
         for k, v in validated_data.items():
             setattr(instance, k, v)

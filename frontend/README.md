@@ -114,6 +114,9 @@ client-side filter bar:
 - Live `N of M users` counter, one-click **Clear**, friendly no-match empty state
 - Inline role/department/designation editing, Add User, role permission editor, all
   admin mutations audit-logged server-side
+- **Add User** — Employee ID is optional; blank sends `employee_code: ''` and the
+  backend assigns the next flat sequence ID (`EMP-0014`, …); the toast echoes the
+  assigned code. Explicit codes still work (duplicates rejected server-side)
 
 ## Styling conventions
 

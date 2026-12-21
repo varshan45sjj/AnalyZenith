@@ -1052,6 +1052,47 @@ class TaskViewSet(viewsets.ModelViewSet):
         return Response(data)
 
 
+class TaskActivityLatestView(APIView):
+    """GET → the newest task-activity row per project in the caller's scope.
+
+    Powers the "latest activity" line on the Overall Project View cards.
+    Scanned newest-first, first row wins per project (one pass, no N+1);
+    `scoped_projects_for` applies the same RBAC matrix as every other read.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        scope = scoped_projects_for(request.user)
+        qs = (
+            TaskActivity.objects
+            .select_related('task', 'task__project', 'actor')
+            .order_by('-created_at')
+        )
+        if scope is not None:
+            qs = qs.filter(task__project__in=scope)
+
+        seen = set()
+        rows = []
+        for a in qs.iterator():
+            pid = a.task.project_id
+            if pid in seen:
+                continue
+            seen.add(pid)
+            rows.append({
+                'id': a.id,
+                'project': str(pid),
+                'task': str(a.task_id),
+                'task_code': a.task.task_code,
+                'task_title': a.task.title,
+                'action': a.action,
+                'details': a.details,
+                'actor_name': a.actor.full_name if a.actor else 'System',
+                'created_at': a.created_at,
+            })
+        return Response(rows)
+
+
 class TaskAttachmentViewSet(viewsets.ModelViewSet):
     """Attachments panel — GET/POST/DELETE /api/task-attachments/?task=<id>.
 

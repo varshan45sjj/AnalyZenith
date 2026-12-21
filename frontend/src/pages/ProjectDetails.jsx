@@ -4,6 +4,23 @@ import { useApp, ProgressBar } from '../ui';
 import { fmtINR } from '../data';
 import { canEditProject, canManageProjectDept, canCreateProject, canChangeProjectDueDate } from '../access';
 import { getRequest, postRequest, patchRequest, deleteRequest, uploadRequest, mediaUrl } from '../api';
+import { relTime } from '../notifications';
+
+// Human labels for tasks_taskactivity.action (fallback: the raw action).
+const ACT_LABEL = {
+  created: 'Task created',
+  status_changed: 'Status changed',
+  progress_updated: 'Progress updated',
+  due_date_changed: 'Due date changed',
+  assignee_changed: 'Assignee changed',
+  comment_posted: 'Comment posted',
+  completed: 'Task completed',
+  transferred: 'Task transferred',
+  attachment_added: 'Attachment added',
+  attachment_removed: 'Attachment removed',
+  dependency_added: 'Dependency added',
+  dependency_removed: 'Dependency removed',
+};
 
 // Project status choices — mirrors projects_project.status (Project.Status).
 const STATUS_STYLES = {
@@ -94,18 +111,24 @@ export default function ProjectDetails() {
   const showOverall = !live && myProjects.length > 0;
 
   // Overall view: budget spend per project (Budget rows are RBAC-scoped)
+  // + the newest task-activity row per project (GET /task-activity/latest/)
+  const [latestActivity, setLatestActivity] = useState({});
   useEffect(() => {
-    if (live?.id || !myProjects.length) { setSpentByCode({}); return undefined; }
+    if (live?.id || !myProjects.length) { setSpentByCode({}); setLatestActivity({}); return undefined; }
     let alive = true;
-    getRequest('/budgets/')
-      .then((rows) => {
+    Promise.all([getRequest('/budgets/'), getRequest('/task-activity/latest/')])
+      .then(([budgets, acts]) => {
         if (!alive) return;
-        const list = Array.isArray(rows) ? rows : rows.results || [];
-        const map = {};
-        list.forEach((b) => { map[b.project_code] = Number(b.spent_amount || 0); });
-        setSpentByCode(map);
+        const blist = Array.isArray(budgets) ? budgets : budgets.results || [];
+        const spentMap = {};
+        blist.forEach((b) => { spentMap[b.project_code] = Number(b.spent_amount || 0); });
+        setSpentByCode(spentMap);
+        const alist = Array.isArray(acts) ? acts : acts.results || [];
+        const actMap = {};
+        alist.forEach((a) => { actMap[a.project] = a; });
+        setLatestActivity(actMap);
       })
-      .catch(() => { if (alive) setSpentByCode({}); });
+      .catch(() => { if (alive) { setSpentByCode({}); setLatestActivity({}); } });
     return () => { alive = false; };
   }, [live?.id, myProjects.length]);
 
@@ -369,6 +392,8 @@ export default function ProjectDetails() {
             const budget = p.budget_total != null && p.budget_total !== '' ? Number(p.budget_total) : null;
             const spent = budget != null ? (spentByCode[p.project_code] ?? 0) : null;
             const pct = Math.round(p.completion_percentage ?? 0);
+            const act = latestActivity[p.id];
+            const actText = act ? (act.details || ACT_LABEL[act.action] || act.action) : '';
             return (
               <button
                 key={p.id}
@@ -419,6 +444,28 @@ export default function ProjectDetails() {
                     <CalendarCheck2 className="w-3 h-3 text-[#715A5A] shrink-0" />
                     Due: <strong className="text-[#37353E]">{fmtDate(p.target_end_date)}</strong>
                   </span>
+                </div>
+
+                {/* Latest summary — newest task-activity row for this project */}
+                <div className="space-y-0.5">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-[#44444E]">Latest Summary</p>
+                  {act ? (
+                    <>
+                      <p
+                        className="text-[11px] text-[#37353E] truncate"
+                        title={`${act.task_code} — ${act.task_title}: ${actText}`}
+                      >
+                        <span className="font-mono font-bold text-[#715A5A]">{act.task_code}</span>
+                        <span className="text-[#37353E]/30"> · </span>
+                        {actText}
+                      </p>
+                      <p className="text-[10px] text-[#44444E] truncate">
+                        {act.actor_name} · {relTime(act.created_at)}
+                      </p>
+                    </>
+                  ) : (
+                    <p className="text-[11px] italic text-[#44444E]/70">No activity yet.</p>
+                  )}
                 </div>
 
                 <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-[#D3DAD9]/70 text-[11px]">

@@ -41,7 +41,7 @@ frontend/src/
 ├── wizard.jsx            # project-creation wizard (client, INR budget, milestones)
 └── pages/
     ├── Login.jsx         # sign-in + seeded-accounts table with one-click "Fill"
-    ├── Dashboard.jsx     # role-scoped stats from /stats/ + /my-projects/
+    ├── Dashboard.jsx     # role-scoped stats from /stats/ + /my-projects/; summary & progress cards tap through to the project page
     ├── ProjectDetails.jsx# project tabs: tasks, milestones, deliverables, team, documents, budget
     ├── TaskDetails.jsx   # comments, activity feed, progress, transfer, completion report
     ├── TeamDetails.jsx   # directory + profile deep link (stored performance/workload %)
@@ -59,7 +59,7 @@ Deep links work on refresh (path parser in `ui.jsx`); the sidebar just calls `na
 | Path | Page |
 |---|---|
 | `/` , `/dashboard` | Dashboard |
-| `/project` | Project Details (active project from the switcher) |
+| `/project` | Project Details (active project from the switcher) — with **All Projects** scope it renders the **Overall Project View**: one card per project (name, PM, budget, spent, progress, start/due, given/completed tasks, latest task-activity summary); tap a card to drill in |
 | `/tasks` , `/tasks/:id` | Task list / Task Details |
 | `/team` , `/team/:id` | Team list / member profile |
 | `/budget` | Budget Details |

@@ -48,6 +48,7 @@ urlpatterns = [
     path('projects/<uuid:pk>/budget/', views.ProjectBudgetView.as_view(), name='api-project-budget'),
     path('budgets/<uuid:pk>/approve/', views.BudgetApproveView.as_view(), name='api-budget-approve'),
     path('my-projects/', views.MyProjectsView.as_view(), name='api-my-projects'),
+    path('task-activity/latest/', views.TaskActivityLatestView.as_view(), name='api-task-activity-latest'),
     path('stats/', views.StatsView.as_view(), name='api-stats'),
     path('', include(router.urls)),
 ]

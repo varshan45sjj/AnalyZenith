@@ -110,6 +110,7 @@ Base URL: `http://127.0.0.1:8000/api` — token auth (`Authorization: Token …`
 |---|---|---|
 | GET/POST | `/tasks/<id>/comments/` | thread |
 | GET | `/tasks/<id>/activity/` | full activity feed (`tasks_taskactivity`) |
+| GET | `/task-activity/latest/` | newest activity row **per project** in the caller's RBAC scope — powers the Overall Project View cards |
 | PATCH | `/tasks/<id>/progress/` | progress %; completing syncs assignee performance |
 | PATCH | `/tasks/<id>/due-date/` | due-date change |
 | POST | `/tasks/<id>/complete/` | completion report: **text OR file OR both** + valid `git_commit_id` (multipart) |

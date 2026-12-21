@@ -159,8 +159,8 @@ export function Sidebar({ open, collapsed, onClose, unread }) {
       )}
       <aside
         className={`fixed top-14 left-0 bottom-0 z-30 w-60 bg-[#37353E] text-white/85 border-r border-white/10 flex flex-col justify-between transition-transform duration-200 ${
-          open && !collapsed ? 'translate-x-0' : '-translate-x-full'
-        } lg:translate-x-0 ${collapsed ? 'lg:-translate-x-full' : ''}`}
+          open ? 'translate-x-0' : '-translate-x-full'
+        } ${collapsed ? 'lg:-translate-x-full' : 'lg:translate-x-0'}`}
       >
         <div className="p-3 space-y-1 overflow-y-auto">
           <p className="px-3 pt-2 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-white/40">

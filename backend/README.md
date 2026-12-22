@@ -168,6 +168,14 @@ Migrations `accounts/0004` and `projects/0006` backfill existing rows.
   possible via `PATCH /users/<id>/employee-id/` or the inline User Access editor.
 - **Circular FK** `Department.head -> User` and `User.department -> Department` resolved
   with a string reference (`'accounts.User'`) inside the same app.
+- **Django admin** (`/admin/`) registers the custom `User` with its own `UserAdmin`:
+  the stock `BaseUserAdmin.fieldsets/add_fieldsets` reference `username`,
+  `first_name`, `last_name` and `date_joined`, which this model does not have —
+  inheriting them raises `FieldError` and 500s the change/add forms. The local
+  `UserCreationForm(BaseUserCreationForm)` + explicit fieldsets (email/password,
+  HR profile, activity, permissions, important dates) keep both forms working.
+  `AuditLog` is registered read-only (`has_add_permission=False` → 403 on
+  `/admin/accountsauditlog/add/` is by design).
 - **on-delete semantics** follow the spec exactly: `PROTECT` for role/user references that
   must never dangle (Role, project client/manager), `SET NULL` for historical actors
   (audit, reporters, approvers), `CASCADE` for owned children (tasks, comments, budget lines).

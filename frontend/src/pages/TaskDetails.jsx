@@ -25,7 +25,7 @@ const STATUS_DOT = {
 };
 
 export default function TaskDetails({ taskId }) {
-  const { navigate, role, user, showToast, activeProject, myProjects, refreshProjects } = useApp();
+  const { navigate, role, user, showToast, activeProject, setActiveProject, myProjects, refreshProjects } = useApp();
   const taskIdRef = useRef(taskId);
   taskIdRef.current = taskId;
   const [comments, setComments] = useState([]);       // GET /api/tasks/<id>/comments/
@@ -491,7 +491,12 @@ export default function TaskDetails({ taskId }) {
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div className="space-y-1.5 min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs text-[#44444E]">
-              <button type="button" onClick={() => navigate('project')} className="hover:text-[#715A5A] font-medium">
+              <button
+                type="button"
+                onClick={() => { if (selected?.project_id) setActiveProject(selected.project_id); navigate('project'); }}
+                title={`Open ${selected.project_code || 'project'} in Project Details`}
+                className="hover:text-[#715A5A] font-medium"
+              >
                 {selected.project_code || activeProject?.project_code || '—'}
               </button>
               <span>/</span>
@@ -540,7 +545,21 @@ export default function TaskDetails({ taskId }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pt-3 border-t border-[#D3DAD9]/70 text-xs text-[#44444E]">
-          <span>Assignee: <strong className="text-[#37353E]">{selected.assignee_name || 'Unassigned'}</strong></span>
+          <span>
+            Assignee:{' '}
+            {selected.assignee ? (
+              <button
+                type="button"
+                onClick={() => navigate('team', selected.assignee)}
+                title={`Open ${selected.assignee_name} in Team Details`}
+                className="text-[#715A5A] hover:underline font-semibold"
+              >
+                {selected.assignee_name}
+              </button>
+            ) : (
+              <strong className="text-[#37353E]">Unassigned</strong>
+            )}
+          </span>
           <span>Department: <strong className="text-[#37353E]">{selected.department_name || '—'}</strong></span>
           <span>Project: <strong className="text-[#715A5A]">{selected.project_code || activeProject?.project_code || '—'}</strong></span>
           {selected.milestone_title && (
@@ -785,7 +804,19 @@ export default function TaskDetails({ taskId }) {
                     <UserPlus className="w-4 h-4 text-[#715A5A]" /> Transfer Task
                   </h3>
                   <span className="text-[11px] text-[#44444E]">
-                    Assigned: <strong>{selected.assignee_name || 'Unassigned'}</strong>
+                    Assigned:{' '}
+                    {selected.assignee ? (
+                      <button
+                        type="button"
+                        onClick={() => navigate('team', selected.assignee)}
+                        title={`Open ${selected.assignee_name} in Team Details`}
+                        className="font-semibold text-[#715A5A] hover:underline"
+                      >
+                        {selected.assignee_name}
+                      </button>
+                    ) : (
+                      <strong>Unassigned</strong>
+                    )}
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -838,11 +869,16 @@ export default function TaskDetails({ taskId }) {
           ) : deps.length ? (
             <ul className="space-y-2">
               {deps.map((d) => (
-                <li key={d.id} className="flex items-center justify-between gap-2 text-xs border border-[#37353E]/10 rounded-xl px-3 py-2">
-                  <div className="min-w-0">
+                <li key={d.id} className="flex items-center justify-between gap-2 text-xs border border-[#37353E]/10 rounded-xl px-3 py-2 hover:border-[#715A5A]/40 transition-colors">
+                  <button
+                    type="button"
+                    onClick={() => navigate('task', d.depends_on_task)}
+                    title={`Open ${d.depends_on_code} in Task Details`}
+                    className="min-w-0 flex-1 text-left"
+                  >
                     <p className="font-mono text-[10px] text-[#715A5A] font-bold">{d.depends_on_code}</p>
                     <p className="text-[#37353E] truncate">{d.depends_on_title}</p>
-                  </div>
+                  </button>
                   <div className="flex items-center gap-2 shrink-0">
                     <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${STATUS_PILL[d.depends_on_status] || STATUS_PILL['To Do']}`}>{d.depends_on_status}</span>
                     {canUpdate && (

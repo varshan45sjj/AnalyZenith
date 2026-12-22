@@ -455,7 +455,15 @@ export default function ProjectDetails() {
                         className="text-[11px] text-[#37353E] truncate"
                         title={`${act.task_code} — ${act.task_title}: ${actText}`}
                       >
-                        <span className="font-mono font-bold text-[#715A5A]">{act.task_code}</span>
+                        <span
+                          role="button"
+                          tabIndex={0}
+                          onClick={(e) => { e.stopPropagation(); navigate('task', act.task); }}
+                          onKeyDown={(e) => { if (e.key === 'Enter') { e.stopPropagation(); navigate('task', act.task); } }}
+                          className="font-mono font-bold text-[#715A5A] hover:underline cursor-pointer"
+                        >
+                          {act.task_code}
+                        </span>
                         <span className="text-[#37353E]/30"> · </span>
                         {actText}
                       </p>
@@ -580,12 +588,29 @@ export default function ProjectDetails() {
               <div className="space-y-2.5">
                 <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#44444E]">Project Manager</h3>
                 <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-full bg-[#37353E] text-white text-xs font-bold flex items-center justify-center shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => live.manager_id && navigate('team', live.manager_id)}
+                    disabled={!live.manager_id}
+                    title={managerName ? `Open ${managerName} in Team Details` : undefined}
+                    className={`w-10 h-10 rounded-full bg-[#37353E] text-white text-xs font-bold flex items-center justify-center shrink-0 transition-colors ${live.manager_id ? 'hover:bg-[#715A5A] cursor-pointer' : 'cursor-default'}`}
+                  >
                     {(managerName || '?').split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase()}
-                  </div>
+                  </button>
                   <div className="min-w-0">
                     <p className="text-sm font-bold text-[#37353E] truncate">
-                      <OrNotProvided value={managerName} />
+                      {live.manager_id ? (
+                        <button
+                          type="button"
+                          onClick={() => navigate('team', live.manager_id)}
+                          title={`Open ${managerName} in Team Details`}
+                          className="hover:text-[#715A5A] hover:underline text-left"
+                        >
+                          <OrNotProvided value={managerName} />
+                        </button>
+                      ) : (
+                        <OrNotProvided value={managerName} />
+                      )}
                     </p>
                     <p className="text-xs text-[#44444E] truncate">{live.methodology} delivery</p>
                   </div>
@@ -744,21 +769,28 @@ export default function ProjectDetails() {
             ) : team.length ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                 {team.map((m, i) => (
-                  <div key={m.id} className="flex items-center gap-2.5 p-2.5 rounded-xl bg-white border border-[#37353E]/12">
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => m.user_id && navigate('team', m.user_id)}
+                    disabled={!m.user_id}
+                    title={m.user_id ? `Open ${m.user_name} in Team Details` : undefined}
+                    className={`flex items-center gap-2.5 p-2.5 rounded-xl bg-white border border-[#37353E]/12 text-left transition-colors ${m.user_id ? 'hover:border-[#715A5A] cursor-pointer' : 'cursor-default'}`}
+                  >
                     <span
                       className="w-8 h-8 rounded-full text-white text-xs font-bold flex items-center justify-center shrink-0"
                       style={{ background: TEAM_TONES[i % TEAM_TONES.length] }}
                     >
                       {(m.user_name || '?').split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase()}
                     </span>
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-[#37353E] truncate">{m.user_name}</p>
-                      <p className="text-[11px] text-[#44444E] truncate">
+                    <span className="min-w-0 block">
+                      <span className="text-xs font-bold text-[#37353E] truncate block">{m.user_name}</span>
+                      <span className="text-[11px] text-[#44444E] truncate block">
                         {m.project_role || 'Team member'}
                         {m.workload_pct != null ? ` · ${m.workload_pct}%` : ''}
-                      </p>
-                    </div>
-                  </div>
+                      </span>
+                    </span>
+                  </button>
                 ))}
               </div>
             ) : (

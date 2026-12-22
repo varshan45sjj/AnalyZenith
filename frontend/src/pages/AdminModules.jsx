@@ -235,7 +235,7 @@ function Empty({ cols }) {
 }
 
 function UsersTable({ rows }) {
-  const { showToast } = useApp();
+  const { showToast, navigate } = useApp();
   return (
     <table className="w-full text-left border-collapse min-w-[720px]">
       <thead className="bg-[#37353E] text-white">
@@ -243,7 +243,12 @@ function UsersTable({ rows }) {
       </thead>
       <tbody className="divide-y divide-[#D3DAD9]/70 text-xs">
         {rows.map((u) => (
-          <tr key={u.id} className="hover:bg-[#D3DAD9]/20">
+          <tr
+            key={u.id}
+            onClick={() => navigate('team', u.id)}
+            title={`Open ${u.full_name} in Team Details`}
+            className="hover:bg-[#D3DAD9]/20 cursor-pointer"
+          >
             <td className="py-3 px-4 font-bold text-[#37353E]">
               {u.full_name}
               <div className="font-normal text-[11px] text-[#44444E]">{u.designation || '—'}</div>
@@ -274,7 +279,7 @@ function UsersTable({ rows }) {
 // GET/POST /api/admin/users/ · PATCH/DELETE /api/admin/users/<id>/
 // GET/PATCH /api/admin/roles/ — every mutation is written to accounts_auditlog.
 function UserAccessPanel({ rows, roleDefs, adminRoles, departments, meId, onRefresh }) {
-  const { showToast } = useApp();
+  const { showToast, navigate } = useApp();
   const [adding, setAdding] = useState(false);
   const [busyId, setBusyId] = useState(null);
   const [draft, setDraft] = useState({
@@ -509,7 +514,14 @@ function UserAccessPanel({ rows, roleDefs, adminRoles, departments, meId, onRefr
               return (
                 <tr key={u.id} className={`hover:bg-[#D3DAD9]/20 ${isDirty(u.id) ? 'bg-amber-50/40' : ''}`}>
                   <td className="py-2.5 px-4 font-bold text-[#37353E]">
-                    {u.full_name}
+                    <button
+                      type="button"
+                      onClick={() => navigate('team', u.id)}
+                      title={`Open ${u.full_name} in Team Details`}
+                      className="text-left hover:text-[#715A5A] hover:underline"
+                    >
+                      {u.full_name}
+                    </button>
                     <div className="font-normal text-[11px] text-[#44444E]">{u.email}</div>
                   </td>
                   <td className="py-2.5 px-3">
@@ -660,6 +672,7 @@ function RolesTable({ rows }) {
 }
 
 function DepartmentsTable({ rows, scoped, user }) {
+  const { navigate } = useApp();
   return (
     <table className="w-full text-left border-collapse min-w-[560px]">
       <thead className="bg-[#37353E] text-white">
@@ -675,7 +688,18 @@ function DepartmentsTable({ rows, scoped, user }) {
                 {mine && <span className="ml-2 px-1.5 py-0.5 rounded bg-[#715A5A] text-white text-[9px] font-bold">YOUR DEPT</span>}
               </td>
               <td className="py-3 px-4 font-mono font-semibold text-[#44444E]">{d.code}</td>
-              <td className="py-3 px-4 text-[#44444E]">{d.head_name || '—'}</td>
+              <td className="py-3 px-4 text-[#44444E]">
+                {d.head_id ? (
+                  <button
+                    type="button"
+                    onClick={() => navigate('team', d.head_id)}
+                    title={`Open ${d.head_name} in Team Details`}
+                    className="hover:text-[#715A5A] hover:underline font-semibold"
+                  >
+                    {d.head_name}
+                  </button>
+                ) : (d.head_name || '—')}
+              </td>
               <td className="py-3 px-4 text-right font-bold text-[#37353E]">{d.member_count}</td>
             </tr>
           );
@@ -706,21 +730,49 @@ function DesignationsTable({ rows }) {
 }
 
 function AuditTable({ rows }) {
+  const { navigate, setActiveProject, myProjects } = useApp();
+
+  // target_model → in-app detail page (unknown models stay inert).
+  const kindOf = (a) => {
+    const m = String(a.target_model || '').toLowerCase().replace(/[.\s]/g, '_');
+    if (m === 'accounts_user') return /deleted/.test(a.action || '') ? null : 'user';
+    if (m === 'projects_project') return 'project';
+    if (m === 'tasks_task') return 'task';
+    return null;
+  };
+  const openTarget = (a) => {
+    const kind = kindOf(a);
+    if (kind === 'user') navigate('team', a.target_id);
+    else if (kind === 'task') navigate('task', a.target_id);
+    else if (kind === 'project') {
+      if (myProjects.some((p) => p.id === a.target_id)) setActiveProject(a.target_id);
+      navigate('project');
+    }
+  };
+
   return (
     <table className="w-full text-left border-collapse min-w-[680px]">
       <thead className="bg-[#37353E] text-white">
         <tr><Th>Action</Th><Th>Target</Th><Th>Actor</Th><Th>IP</Th><Th right>When</Th></tr>
       </thead>
       <tbody className="divide-y divide-[#D3DAD9]/70 text-xs">
-        {rows.map((a) => (
-          <tr key={a.id} className="hover:bg-[#D3DAD9]/20">
-            <td className="py-3 px-4 font-bold text-[#37353E]">{a.action}</td>
-            <td className="py-3 px-4 font-mono text-[11px] text-[#44444E]">{a.target_model}:{a.target_id}</td>
-            <td className="py-3 px-4 text-[#44444E]">{a.actor_name || '—'}</td>
-            <td className="py-3 px-4 font-mono text-[11px] text-[#44444E]">{a.ip_address || '—'}</td>
-            <td className="py-3 px-4 text-right text-[#44444E]">{a.created_at ? new Date(a.created_at).toLocaleString() : '—'}</td>
-          </tr>
-        ))}
+        {rows.map((a) => {
+          const kind = kindOf(a);
+          return (
+            <tr
+              key={a.id}
+              onClick={() => kind && openTarget(a)}
+              title={kind ? `Open this ${kind}` : undefined}
+              className={`hover:bg-[#D3DAD9]/20 ${kind ? 'cursor-pointer' : ''}`}
+            >
+              <td className="py-3 px-4 font-bold text-[#37353E]">{a.action}</td>
+              <td className="py-3 px-4 font-mono text-[11px] text-[#44444E]">{a.target_model}:{a.target_id}</td>
+              <td className="py-3 px-4 text-[#44444E]">{a.actor_name || '—'}</td>
+              <td className="py-3 px-4 font-mono text-[11px] text-[#44444E]">{a.ip_address || '—'}</td>
+              <td className="py-3 px-4 text-right text-[#44444E]">{a.created_at ? new Date(a.created_at).toLocaleString() : '—'}</td>
+            </tr>
+          );
+        })}
         {!rows.length && <Empty cols={5} />}
       </tbody>
     </table>

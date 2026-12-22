@@ -71,6 +71,29 @@ Deep links work on refresh (path parser in `ui.jsx`); the sidebar just calls `na
 Unknown or unauthorized paths fall back to the Dashboard — the same mechanism the
 Backend's403s rely on (e.g. `/team` for a Client, `/admin` for non-admins).
 
+### Click-through navigation
+
+Rows and cards are real entities — clicking them opens the matching detail page:
+
+- **Notifications**: `link_url` `/tasks/<uuid>` / `/team/<uuid>` deep-link straight to
+  that task/profile (`notifications.js` `targetFor()`); plain `/task`, `/project`, … keep
+  their page buttons.
+- **Reports**: all four report tables (budget → project, project status → project,
+  task status → task, employee performance → member).
+- **Admin Modules**: User Access + Users table name → profile; audit-log rows → the
+  target (user/task/project) when the model is known; department head → profile.
+- **Budget**: cost-history row → its project, actor → profile, fund-request project /
+  requester → project/profile.
+- **Team**: roster cards + allocation rows → member profile, allocation project code →
+  Project Details; profile allocation rows → project.
+- **Project Details**: team member cards & PM card → profile, Latest Summary task code →
+  that task (card click still drills into the project).
+- **Task Details**: project breadcrumb → *that* project (sets the switcher scope),
+  assignee → profile, dependency rows → the depended-on task.
+- **Dashboard / sidebar**: "Open Project" CTA and the Active-Project footer open the
+  scoped project (footer disabled when scope is *All Projects*); the create-project
+  wizard lands **on the project it just created**.
+
 ## RBAC (frontend)
 
 `access.js` mirrors the backend's stored `Role.permissions`:

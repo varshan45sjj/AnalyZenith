@@ -24,6 +24,28 @@ const LABEL_BY_LINK = {
   '/notifications': 'View Notifications',
 };
 
+// Deep links carry the entity id: /tasks/<uuid>, /team/<uuid>
+const DEEP_TASK = /^\/tasks\/([0-9a-f-]{36})$/i;
+const DEEP_TEAM = /^\/team\/([0-9a-f-]{36})$/i;
+
+/** link_url → navigate() target (object target = page + detail id). */
+function targetFor(link) {
+  const t = typeof link === 'string' ? link.trim() : '';
+  const task = DEEP_TASK.exec(t);
+  if (task) return { page: 'task', id: task[1] };
+  const team = DEEP_TEAM.exec(t);
+  if (team) return { page: 'team', id: team[1] };
+  return TARGET_BY_LINK[t] || 'notifications';
+}
+
+/** Button label for the resolved target. */
+function labelFor(link) {
+  const t = typeof link === 'string' ? link.trim() : '';
+  if (DEEP_TASK.test(t)) return 'Open Task';
+  if (DEEP_TEAM.test(t)) return 'Open Profile';
+  return LABEL_BY_LINK[t] || 'Open Notification';
+}
+
 /** Relative timestamp: "just now", "12m ago", "3h ago", "2d ago", "Dec 1". */
 export function relTime(iso) {
   if (!iso) return '';
@@ -46,8 +68,8 @@ export function mapNotif(n) {
     msg: n.body,
     time: relTime(n.created_at),
     read: !!n.is_read,
-    target: TARGET_BY_LINK[n.link_url] || 'notifications',
-    link: LABEL_BY_LINK[n.link_url] || 'Open Notification',
+    target: targetFor(n.link_url),
+    link: labelFor(n.link_url),
   };
 }
 

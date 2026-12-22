@@ -19,7 +19,10 @@ const fmtStamp = (iso) => {
 };
 
 export default function BudgetDetails({ openBudgetModal }) {
-  const { role, showToast, activeProject } = useApp();
+  const { role, showToast, activeProject, navigate, setActiveProject } = useApp();
+
+  // Row click-throughs: project → Project Details, person → Team Details.
+  const openProject = (id) => { if (id) setActiveProject(id); navigate('project'); };
   const [histFilter, setHistFilter] = useState('All');
   const [busyId, setBusyId] = useState(null);
 
@@ -419,10 +422,32 @@ export default function BudgetDetails({ openBudgetModal }) {
                     <div className="min-w-0">
                       <p className="font-bold text-[#37353E]">{r.justification || 'No justification provided'}</p>
                       <p className="text-[11px] text-[#44444E] truncate">
-                        {r.project_code} • {r.department_name || 'No dept'} •{' '}
+                        {r.project_id ? (
+                          <button
+                            type="button"
+                            onClick={() => openProject(r.project_id)}
+                            title={`Open ${r.project_code} in Project Details`}
+                            className="font-semibold text-[#715A5A] hover:underline"
+                          >
+                            {r.project_code}
+                          </button>
+                        ) : (r.project_code)}{' '}
+                        • {r.department_name || 'No dept'} •{' '}
                         <strong>+{fmtUSD(Number(r.requested_amount))}</strong>
                       </p>
-                      <p className="text-[10px] text-[#44444E]">Requested by {r.requested_by_name}</p>
+                      <p className="text-[10px] text-[#44444E]">
+                        Requested by{' '}
+                        {r.requested_by_id ? (
+                          <button
+                            type="button"
+                            onClick={() => navigate('team', r.requested_by_id)}
+                            title={`Open ${r.requested_by_name} in Team Details`}
+                            className="font-semibold text-[#715A5A] hover:underline"
+                          >
+                            {r.requested_by_name}
+                          </button>
+                        ) : (r.requested_by_name)}
+                      </p>
                     </div>
                     <span
                       className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
@@ -497,7 +522,12 @@ export default function BudgetDetails({ openBudgetModal }) {
               </thead>
               <tbody className="divide-y divide-[#D3DAD9]/70 text-xs">
                 {rows.map((h) => (
-                  <tr key={h.id} className="hover:bg-[#D3DAD9]/20">
+                  <tr
+                    key={h.id}
+                    onClick={() => openProject(h.project)}
+                    title={h.project_code ? `Open ${h.project_code} in Project Details` : undefined}
+                    className={`hover:bg-[#D3DAD9]/20 ${h.project ? 'cursor-pointer' : ''}`}
+                  >
                     <td className="py-2.5 px-4 text-[#44444E] whitespace-nowrap">
                       {fmtStamp(h.recorded_at)}
                     </td>
@@ -507,7 +537,18 @@ export default function BudgetDetails({ openBudgetModal }) {
                         {h.project_code}{h.notes ? ` · ${h.notes}` : ''}
                       </div>
                     </td>
-                    <td className="py-2.5 px-3 text-[#44444E]">{h.actor_name || '—'}</td>
+                    <td className="py-2.5 px-3 text-[#44444E]">
+                      {h.actor ? (
+                        <button
+                          type="button"
+                          onClick={(e) => { e.stopPropagation(); navigate('team', h.actor); }}
+                          title={`Open ${h.actor_name} in Team Details`}
+                          className="hover:text-[#715A5A] hover:underline"
+                        >
+                          {h.actor_name}
+                        </button>
+                      ) : (h.actor_name || '—')}
+                    </td>
                     <td className="py-2.5 px-4 text-right font-bold text-[#37353E]">
                       {h.event_type === 'Expense Logged' ? '−' : h.event_type === 'Extra Funds Approved' ? '+' : ''}
                       {fmtUSD(Number(h.amount || 0))}{' '}

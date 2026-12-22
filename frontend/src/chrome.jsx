@@ -216,9 +216,15 @@ export function Sidebar({ open, collapsed, onClose, unread }) {
           })}
         </div>
 
-        {/* Footer: active project context */}
+        {/* Footer: active project context (click → Project Details) */}
         <div className="p-3 border-t border-white/10">
-          <div className="p-3 rounded-xl bg-[#44444E] space-y-1.5">
+          <button
+            type="button"
+            onClick={() => activeProject && navigate('project')}
+            disabled={!activeProject}
+            title={activeProject ? `Open ${activeProject.project_code} in Project Details` : 'No project selected'}
+            className={`w-full p-3 rounded-xl bg-[#44444E] space-y-1.5 text-left transition-colors ${activeProject ? 'hover:bg-[#4E4C57] cursor-pointer' : 'cursor-default'}`}
+          >
             <div className="flex items-center justify-between gap-2">
               <span className="text-[10px] font-semibold uppercase tracking-wider text-white/55">Active Project</span>
               <span className="text-[10px] font-mono font-bold text-[#D3DAD9] truncate">
@@ -240,7 +246,7 @@ export function Sidebar({ open, collapsed, onClose, unread }) {
                 {workload.total}%{workload.warning ? ' ⚠' : ''}
               </span>
             </div>
-          </div>
+          </button>
         </div>
       </aside>
     </>

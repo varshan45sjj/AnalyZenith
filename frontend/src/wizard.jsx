@@ -37,7 +37,7 @@ const emptyAllocation = () => ({
 });
 
 export default function ProjectWizard() {
-  const { projectWizardOpen, closeProjectWizard, showToast, refreshProjects, user, role, navigate } = useApp();
+  const { projectWizardOpen, closeProjectWizard, showToast, refreshProjects, user, role, navigate, setActiveProject } = useApp();
 
   const [step, setStep] = useState(1);
   const [basics, setBasics] = useState(initBasics);
@@ -205,6 +205,9 @@ export default function ProjectWizard() {
         // Surface backend warnings (e.g. combined workload >100%) after the toast
         setTimeout(() => showToast(warnings[0]), 2600);
       }
+      // Land ON the project that was just created (scope is usually 'all',
+      // which would otherwise show the overall project list).
+      if (res.project?.id) setActiveProject(res.project.id);
       navigate('project');
     } catch (err) {
       const data = err?.data;

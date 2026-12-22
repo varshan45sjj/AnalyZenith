@@ -9,7 +9,7 @@ const PROGRESS_BARS = ['#715A5A', '#44444E', 'rgba(113,90,90,0.75)'];
 const fmtDue = (d) => new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 
 export default function Dashboard() {
-  const { navigate, role, myProjects, setActiveProject, openProjectWizard, workload } = useApp();
+  const { navigate, role, myProjects, activeProject, setActiveProject, openProjectWizard, workload } = useApp();
   const [pageIdx, setPageIdx] = useState(0);
   const [taskStats, setTaskStats] = useState({}); // project_id -> {total, done}
   const [taskRows, setTaskRows] = useState([]);   // raw rows → upcoming deadlines
@@ -108,7 +108,9 @@ export default function Dashboard() {
             </button>
           )}
           <button
-            type="button" onClick={() => navigate('project')}
+            type="button"
+            onClick={() => (activeProject ? openProject(activeProject.id) : navigate('project'))}
+            title={activeProject ? `Open ${activeProject.project_code} in Project Details` : 'Open Project Details'}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-white text-[#37353E] border border-[#37353E]/15 hover:bg-slate-50 shadow-xs transition-all"
           >
             <FolderOpen className="w-3.5 h-3.5 text-[#715A5A]" />

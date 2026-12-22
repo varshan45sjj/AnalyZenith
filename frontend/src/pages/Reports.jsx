@@ -31,7 +31,15 @@ const statusTone = (s) =>
         : 'bg-amber-50 text-amber-700';
 
 export default function Reports() {
-  const { role, showToast, activeProject } = useApp();
+  const { role, showToast, activeProject, navigate, setActiveProject } = useApp();
+
+  // Report rows are real entities — click through to their detail page.
+  const openProjectByCode = (code) => {
+    const hit = projects.find((p) => p.project_code === code);
+    if (hit) setActiveProject(hit.id);
+    navigate('project');
+  };
+  const openProjectById = (id) => { setActiveProject(id); navigate('project'); };
 
   const [tab, setTab] = useState('budget');
   const [proj, setProj] = useState('All');
@@ -452,7 +460,12 @@ export default function Reports() {
               </thead>
               <tbody className="divide-y divide-[#D3DAD9]/70 text-xs">
                 {tab === 'budget' && fBudgets.map((b) => (
-                  <tr key={b.id} className="hover:bg-[#D3DAD9]/20">
+                  <tr
+                    key={b.id}
+                    onClick={() => openProjectByCode(b.project_code)}
+                    title={`Open ${b.project_code} in Project Details`}
+                    className="hover:bg-[#D3DAD9]/20 cursor-pointer"
+                  >
                     <td className="py-3 px-4 font-bold text-[#37353E]">
                       {b.project_name}
                       <div className="font-mono font-normal text-[10px] text-[#44444E]">{b.project_code}</div>
@@ -467,7 +480,12 @@ export default function Reports() {
                 ))}
 
                 {tab === 'projects' && fProjects.map((p) => (
-                  <tr key={p.id} className="hover:bg-[#D3DAD9]/20">
+                  <tr
+                    key={p.id}
+                    onClick={() => openProjectById(p.id)}
+                    title={`Open ${p.name} in Project Details`}
+                    className="hover:bg-[#D3DAD9]/20 cursor-pointer"
+                  >
                     <td className="py-3 px-4 font-bold text-[#37353E]">
                       {p.name}
                       <div className="font-mono font-normal text-[10px] text-[#44444E]">{p.project_code}</div>
@@ -485,7 +503,12 @@ export default function Reports() {
                 ))}
 
                 {tab === 'tasks' && fTasks.map((t) => (
-                  <tr key={t.id} className="hover:bg-[#D3DAD9]/20">
+                  <tr
+                    key={t.id}
+                    onClick={() => navigate('task', t.id)}
+                    title={`Open ${t.task_code} in Task Details`}
+                    className="hover:bg-[#D3DAD9]/20 cursor-pointer"
+                  >
                     <td className="py-3 px-4 font-bold text-[#37353E]">
                       {t.title}
                       <div className="font-mono font-normal text-[10px] text-[#44444E]">{t.task_code}</div>
@@ -500,7 +523,12 @@ export default function Reports() {
                 ))}
 
                 {tab === 'team' && teamRows.map((u) => (
-                  <tr key={u.id} className="hover:bg-[#D3DAD9]/20">
+                  <tr
+                    key={u.id}
+                    onClick={() => navigate('team', u.id)}
+                    title={`Open ${u.full_name} in Team Details`}
+                    className="hover:bg-[#D3DAD9]/20 cursor-pointer"
+                  >
                     <td className="py-3 px-4 font-bold text-[#37353E]">
                       {u.full_name}
                       <div className="font-normal text-[10px] text-[#44444E]">{u.role_name}</div>

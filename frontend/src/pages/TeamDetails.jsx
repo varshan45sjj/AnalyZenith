@@ -22,7 +22,7 @@ export default function TeamDetails({ employeeId }) {
 }
 
 function TeamRoster() {
-  const { role, showToast, activeProject, navigate, user } = useApp();
+  const { role, showToast, activeProject, navigate, setActiveProject, user } = useApp();
 
   // ---- live roster: real accounts from /api/users/ ------------------------
   const [members, setMembers] = useState([]);
@@ -261,9 +261,30 @@ function TeamRoster() {
               return (
                 <div key={a.id} className="flex flex-col sm:flex-row sm:items-center gap-2.5 p-3 rounded-xl border border-[#37353E]/12 bg-[#D3DAD9]/15">
                   <div className="min-w-0 flex-1">
-                    <p className="text-xs font-bold text-[#37353E] truncate">{a.user_name}</p>
+                    <p className="text-xs font-bold text-[#37353E] truncate">
+                      {a.user_id ? (
+                        <button
+                          type="button"
+                          onClick={() => navigate('team', a.user_id)}
+                          title={`Open ${a.user_name} in Team Details`}
+                          className="hover:text-[#715A5A] hover:underline"
+                        >
+                          {a.user_name}
+                        </button>
+                      ) : (a.user_name)}
+                    </p>
                     <p className="text-[11px] text-[#44444E] truncate">
-                      {a.project_role} · {a.department_name || 'No dept'} · {a.project_code}
+                      {a.project_role} · {a.department_name || 'No dept'} ·{' '}
+                      {a.project_id ? (
+                        <button
+                          type="button"
+                          onClick={() => { setActiveProject(a.project_id); navigate('project'); }}
+                          title={`Open ${a.project_code} in Project Details`}
+                          className="hover:text-[#715A5A] hover:underline font-semibold"
+                        >
+                          {a.project_code}
+                        </button>
+                      ) : (a.project_code)}
                     </p>
                   </div>
                   <div className="w-full sm:w-44 shrink-0">
@@ -365,9 +386,14 @@ function TeamRoster() {
                   <article key={m.id} className="bg-white rounded-2xl border border-[#37353E]/15 shadow-sm p-5 space-y-4">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-10 h-10 rounded-full bg-[#37353E] text-white text-xs font-bold flex items-center justify-center shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => navigate('team', m.id)}
+                          title={`Open ${m.full_name}'s profile`}
+                          className="w-10 h-10 rounded-full bg-[#37353E] text-white text-xs font-bold flex items-center justify-center shrink-0 hover:bg-[#715A5A] transition-colors"
+                        >
                           {initials(m.full_name)}
-                        </div>
+                        </button>
                         <div className="min-w-0">
                           <button
                             type="button"
@@ -530,7 +556,7 @@ const TASK_TONE = {
 };
 
 function EmployeeProfile({ employeeId }) {
-  const { navigate, showToast } = useApp();
+  const { navigate, showToast, setActiveProject } = useApp();
   const [emp, setEmp] = useState(null);
   const [tasks, setTasks] = useState([]);
   const [allocs, setAllocs] = useState([]);
@@ -741,7 +767,14 @@ function EmployeeProfile({ employeeId }) {
               <p className="text-[11px] font-bold uppercase tracking-wider text-[#44444E]">Allocations</p>
               {allocs.map((a) => (
                 <div key={a.id} className="flex items-center justify-between text-[11px]">
-                  <span className="text-[#37353E] font-semibold truncate">{a.project_code} · {a.project_role}</span>
+                  <button
+                    type="button"
+                    onClick={() => { if (a.project_id) setActiveProject(a.project_id); navigate('project'); }}
+                    title={a.project_code ? `Open ${a.project_code} in Project Details` : undefined}
+                    className="text-[#37353E] font-semibold truncate hover:text-[#715A5A] hover:underline text-left"
+                  >
+                    {a.project_code} · {a.project_role}
+                  </button>
                   <span className="text-[#44444E] shrink-0 ml-2">{a.workload_pct}% · {a.allocated_from} → {a.allocated_to}</span>
                 </div>
               ))}

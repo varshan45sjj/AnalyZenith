@@ -68,19 +68,22 @@ class UserSerializer(serializers.ModelSerializer):
 
 class DepartmentSerializer(serializers.ModelSerializer):
     head_name = serializers.CharField(source='head.full_name', read_only=True, default=None)
+    head_id = serializers.UUIDField(read_only=True)   # deep-link to the head's profile
     member_count = serializers.IntegerField(source='members.count', read_only=True)
 
     class Meta:
         model = Department
-        fields = ['id', 'name', 'code', 'head_name', 'description', 'member_count', 'created_at']
+        fields = ['id', 'name', 'code', 'head_name', 'head_id', 'description',
+                  'member_count', 'created_at']
 
 
 class AuditLogSerializer(serializers.ModelSerializer):
     actor_name = serializers.CharField(source='actor.full_name', read_only=True, default=None)
+    actor_id = serializers.UUIDField(read_only=True)   # deep-link to the actor's profile
 
     class Meta:
         model = AuditLog
-        fields = ['id', 'actor_name', 'action', 'target_model', 'target_id',
+        fields = ['id', 'actor_name', 'actor_id', 'action', 'target_model', 'target_id',
                   'metadata', 'ip_address', 'created_at']
 
 
@@ -89,6 +92,7 @@ class ProjectListSerializer(serializers.ModelSerializer):
     # Business ID is auto-generated in Project.save() — never client-writable.
     project_code = serializers.CharField(read_only=True)
     manager_name = serializers.CharField(source='manager.full_name', read_only=True)
+    manager_id = serializers.UUIDField(read_only=True)   # deep-link to the PM's profile
     client_name = serializers.CharField(source='client.full_name', read_only=True)
     client_email = serializers.CharField(source='client.email', read_only=True)
     # Reverse M:N (ProjectDepartment) can't traverse manager→child via source,
@@ -102,8 +106,8 @@ class ProjectListSerializer(serializers.ModelSerializer):
     class Meta:
         model = Project
         fields = ['id', 'project_code', 'name', 'status', 'methodology', 'manager_name',
-                  'client_name', 'client_email', 'departments', 'start_date', 'target_end_date',
-                  'description', 'objectives', 'requirements_doc_blob',
+                  'manager_id', 'client_name', 'client_email', 'departments', 'start_date',
+                  'target_end_date', 'description', 'objectives', 'requirements_doc_blob',
                   'budget_total', 'tasks_total', 'tasks_completed', 'completion_percentage',
                   'created_at']
 
@@ -180,14 +184,18 @@ class ExtraFundsRequestSerializer(serializers.ModelSerializer):
     department_name = serializers.CharField(source='department.name', read_only=True)
     requested_by_name = serializers.CharField(source='requested_by.full_name', read_only=True)
     project_code = serializers.CharField(source='budget.project.project_code', read_only=True)
+    # read-only ids so the Budget page can deep-link to the project / requester
+    project_id = serializers.UUIDField(source='budget.project.id', read_only=True)
+    requested_by_id = serializers.UUIDField(read_only=True)
     # writable so POST /api/extra-funds/ can create a real request
     budget = serializers.PrimaryKeyRelatedField(queryset=Budget.objects.all())
     department = serializers.PrimaryKeyRelatedField(queryset=Department.objects.all())
 
     class Meta:
         model = ExtraFundsRequest
-        fields = ['id', 'budget', 'department', 'project_code', 'department_name',
-                  'requested_by_name', 'requested_amount', 'currency', 'justification', 'status',
+        fields = ['id', 'budget', 'department', 'project_code', 'project_id',
+                  'department_name', 'requested_by_name', 'requested_by_id',
+                  'requested_amount', 'currency', 'justification', 'status',
                   'review_note', 'reviewed_at', 'created_at']
         read_only_fields = ['status', 'review_note', 'reviewed_at']
 
@@ -197,12 +205,14 @@ class ResourceAllocationSerializer(serializers.ModelSerializer):
     user_name = serializers.CharField(source='user.full_name', read_only=True)
     department_name = serializers.CharField(source='department.name', read_only=True)
     project_code = serializers.CharField(source='project.project_code', read_only=True)
-    # explicit so the Team roster can filter rows by project client-side
+    # explicit so the Team roster can filter rows by project client-side, and
+    # list rows can deep-link to the member's profile (user_id) / the project
     project_id = serializers.UUIDField(read_only=True)
+    user_id = serializers.UUIDField(read_only=True)
 
     class Meta:
         model = ResourceAllocation
-        fields = ['id', 'project_id', 'project_code', 'user_name', 'department_name',
+        fields = ['id', 'project_id', 'project_code', 'user_id', 'user_name', 'department_name',
                   'project_role', 'workload_pct', 'allocated_from', 'allocated_to', 'is_active']
 
 

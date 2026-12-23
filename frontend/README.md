@@ -94,6 +94,15 @@ Rows and cards are real entities — clicking them opens the matching detail pag
   scoped project (footer disabled when scope is *All Projects*); the create-project
   wizard lands **on the project it just created**.
 
+### Team management (Project Details → Assigned Team)
+
+Admin & Manager get **+ Add member** — an inline form with a staff picker (role +
+current combined workload shown per option), project role, workload % and allocation
+dates. Adding a member whose combined workload passes 100% fires the same warning as
+the create wizard; each member card has a **Remove** (confirm dialog; assigned tasks
+stay with the person). Buttons are hidden for other roles and the backend re-checks
+RBAC on `POST/DELETE /api/allocations/`.
+
 ## RBAC (frontend)
 
 `access.js` mirrors the backend's stored `Role.permissions`:

@@ -100,7 +100,7 @@ Base URL: `http://127.0.0.1:8000/api` — token auth (`Authorization: Token …`
 | Projects | `/projects/`, `/my-projects/`, `/project-documents/`, `/stats/` |
 | Project sub-resources | `/projects/<id>/milestones/`, `/projects/<id>/deliverables/`, `/projects/<id>/budget/` |
 | Finance | `/budgets/` (+`/budgets/<id>/approve/`), `/expenses/`, `/extra-funds/`, `/cost-history/` |
-| Resources | `/allocations/` |
+| Resources | `/allocations/` (+ **POST/DELETE** — team management) |
 | Tasks | `/tasks/` (+ sub-actions below), `/task-attachments/`, `/task-dependencies/` |
 | QA / Ops | `/daily-updates/`, `/test-cases/`, `/bugs/`, `/deployments/`, `/incidents/` |
 | Workflow | `/milestones/`, `/milestone-change-requests/`, `/attendance/` |
@@ -136,6 +136,11 @@ Rules enforced in code:
   Employee / Team Lead submit a **change request** → notifies PM / Dept Head →
   applied automatically on approval.
 - Task transfer → Admin / Manager / Dept Head only.
+- Project team management → **POST/DELETE `/allocations/`** (add/remove members after
+  creation) is **Admin & Manager only**; a Manager is scope-checked to the projects they
+  manage or are allocated to (out-of-scope DELETE → 404). Clients can never be added,
+  duplicate membership → 400, and `resources/signals.py` refreshes `workload_pct` +
+  `departments_involved` on every change.
 - Password self-change is open to **every** role (see `/accounts/me/password/`).
 
 ## Stored metrics (denormalized, kept in sync by signals)

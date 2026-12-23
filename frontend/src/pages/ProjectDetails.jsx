@@ -67,6 +67,15 @@ export default function ProjectDetails() {
   const [loadingMilestones, setLoadingMilestones] = useState(false);
   const [team, setTeam] = useState([]);
   const [loadingTeam, setLoadingTeam] = useState(false);
+  // Team management (Admin & Manager) — add / remove members after creation
+  const [addingMember, setAddingMember] = useState(false);
+  const [savingMember, setSavingMember] = useState(false);
+  const [removingId, setRemovingId] = useState(null);
+  const [roster, setRoster] = useState([]);
+  const [draft, setDraft] = useState({
+    user_id: '', project_role: '', workload_pct: 25,
+    allocated_from: '', allocated_to: '',
+  });
   const [savingDue, setSavingDue] = useState(false);
   const [dueDraft, setDueDraft] = useState('');
   const [savingStatus, setSavingStatus] = useState(false);
@@ -157,16 +166,82 @@ export default function ProjectDetails() {
   }, [live?.id]);
 
   // Assigned team — GET /api/allocations/?project=<id> (wizard "Team & Departments")
-  useEffect(() => {
-    if (!live?.id) { setTeam([]); return undefined; }
-    let alive = true;
+  const loadTeam = (id) => {
+    if (!id) { setTeam([]); return; }
     setLoadingTeam(true);
-    getRequest(`/allocations/?project=${live.id}`)
-      .then((rows) => { if (alive) setTeam(Array.isArray(rows) ? rows : rows.results || []); })
-      .catch(() => { if (alive) setTeam([]); })
-      .finally(() => { if (alive) setLoadingTeam(false); });
-    return () => { alive = false; };
-  }, [live?.id]);
+    getRequest(`/allocations/?project=${id}`)
+      .then((rows) => setTeam(Array.isArray(rows) ? rows : rows.results || []))
+      .catch(() => setTeam([]))
+      .finally(() => setLoadingTeam(false));
+  };
+  useEffect(() => { loadTeam(live?.id); }, [live?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---- Team management (writes RBAC-checked server-side: Admin & Manager) --
+  const canManageTeam = role === 'Admin' || role === 'Manager';
+
+  const openAddMember = () => {
+    if (addingMember) { setAddingMember(false); return; }
+    setDraft({
+      user_id: '', project_role: '', workload_pct: 25,
+      allocated_from: new Date().toISOString().slice(0, 10),
+      allocated_to: live?.target_end_date || new Date(Date.now() + 90 * 864e5).toISOString().slice(0, 10),
+    });
+    setAddingMember(true);
+    // Internal roster for the picker (TeamView already excludes Clients)
+    getRequest('/team/')
+      .then((rows) => setRoster(Array.isArray(rows) ? rows : rows.results || []))
+      .catch(() => showToast('Could not load the staff roster.', 'error'));
+  };
+
+  const addMember = async () => {
+    const picked = roster.find((u) => u.id === draft.user_id);
+    if (!picked) { showToast('Pick a member to add.', 'error'); return; }
+    if (!draft.project_role.trim()) { showToast('Enter their role on this project.', 'error'); return; }
+    // Same >100% combined-workload warning rule as the create wizard
+    const combined = Number(picked.workload_pct || 0) + Number(draft.workload_pct || 0);
+    setSavingMember(true);
+    try {
+      await postRequest('/allocations/', {
+        project: live.id,
+        user: draft.user_id,
+        project_role: draft.project_role.trim(),
+        workload_pct: Number(draft.workload_pct),
+        allocated_from: draft.allocated_from,
+        allocated_to: draft.allocated_to,
+      });
+      showToast(`${picked.full_name} added to the team`);
+      if (combined > 100) {
+        setTimeout(
+          () => showToast(`${picked.full_name} is now at ${combined}% combined workload across projects (limit 100%).`),
+          2600,
+        );
+      }
+      setAddingMember(false);
+      loadTeam(live.id);
+      refreshProjects();
+    } catch (err) {
+      showToast(err.message || 'Could not add the member.', 'error');
+    } finally {
+      setSavingMember(false);
+    }
+  };
+
+  const removeMember = async (m) => {
+    if (!window.confirm(
+      `Remove ${m.user_name} from ${live.project_code}? Tasks already assigned to them stay assigned.`,
+    )) return;
+    setRemovingId(m.id);
+    try {
+      await deleteRequest(`/allocations/${m.id}/`);
+      showToast(`${m.user_name} removed from the team`);
+      loadTeam(live.id);
+      refreshProjects();
+    } catch (err) {
+      showToast(err.message || 'Could not remove the member.', 'error');
+    } finally {
+      setRemovingId(null);
+    }
+  };
 
   // Keep the inline due-date draft in sync with the server value
   useEffect(() => { setDueDraft(live?.target_end_date || ''); }, [live?.id, live?.target_end_date]);
@@ -756,12 +831,107 @@ export default function ProjectDetails() {
           </div>
 
           <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#44444E]">Assigned Team</h3>
-              <button type="button" onClick={() => navigate('team')} className="text-xs font-semibold text-[#715A5A] hover:underline">
-                Manage Full Team →
-              </button>
+              <div className="flex items-center gap-3">
+                {canManageTeam && (
+                  <button
+                    type="button"
+                    onClick={openAddMember}
+                    className={`text-xs font-bold hover:underline ${addingMember ? 'text-[#44444E]' : 'text-[#715A5A]'}`}
+                  >
+                    {addingMember ? 'Cancel' : '+ Add member'}
+                  </button>
+                )}
+                <button type="button" onClick={() => navigate('team')} className="text-xs font-semibold text-[#715A5A] hover:underline">
+                  Manage Full Team →
+                </button>
+              </div>
             </div>
+
+            {/* Inline add-member form (Admin & Manager) */}
+            {addingMember && (
+              <div className="p-3.5 rounded-xl border border-[#715A5A]/30 bg-white space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  <select
+                    value={draft.user_id}
+                    onChange={(e) => setDraft((d) => ({ ...d, user_id: e.target.value }))}
+                    disabled={savingMember}
+                    className="rounded-xl border border-[#37353E]/15 px-3 py-2 text-xs bg-white focus:outline-none focus:border-[#715A5A] disabled:opacity-60"
+                  >
+                    <option value="">Select member…</option>
+                    {roster
+                      .filter((u) => !team.some((m) => m.user_id === u.id))
+                      .map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.full_name} · {u.role_name || u.role} · {u.workload_pct || 0}% loaded
+                        </option>
+                      ))}
+                  </select>
+                  <input
+                    type="text"
+                    placeholder="Project role (e.g. Backend Engineer)"
+                    value={draft.project_role}
+                    onChange={(e) => setDraft((d) => ({ ...d, project_role: e.target.value }))}
+                    disabled={savingMember}
+                    className="rounded-xl border border-[#37353E]/15 px-3 py-2 text-xs bg-white focus:outline-none focus:border-[#715A5A] disabled:opacity-60"
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={draft.workload_pct}
+                    onChange={(e) => setDraft((d) => ({ ...d, workload_pct: e.target.value }))}
+                    disabled={savingMember}
+                    title="Workload % on this project (0–100)"
+                    className="rounded-xl border border-[#37353E]/15 px-3 py-2 text-xs bg-white focus:outline-none focus:border-[#715A5A] disabled:opacity-60"
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="date"
+                      value={draft.allocated_from}
+                      onChange={(e) => setDraft((d) => ({ ...d, allocated_from: e.target.value }))}
+                      disabled={savingMember}
+                      title="Allocated from"
+                      className="rounded-xl border border-[#37353E]/15 px-3 py-2 text-xs bg-white focus:outline-none focus:border-[#715A5A] disabled:opacity-60"
+                    />
+                    <input
+                      type="date"
+                      value={draft.allocated_to}
+                      onChange={(e) => setDraft((d) => ({ ...d, allocated_to: e.target.value }))}
+                      disabled={savingMember}
+                      title="Allocated to"
+                      className="rounded-xl border border-[#37353E]/15 px-3 py-2 text-xs bg-white focus:outline-none focus:border-[#715A5A] disabled:opacity-60"
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <p className="text-[11px] text-[#44444E]">
+                    Combined workload above 100% raises the same warning as the create wizard.
+                  </p>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setAddingMember(false)}
+                      disabled={savingMember}
+                      className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-white border border-[#37353E]/15 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={addMember}
+                      disabled={savingMember}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-[#715A5A] hover:bg-[#5E4A4A] text-white disabled:opacity-50"
+                    >
+                      {savingMember && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      {savingMember ? 'Adding…' : 'Add to team'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {loadingTeam ? (
               <p className="flex items-center gap-2 text-xs text-[#44444E] py-1">
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-[#715A5A]" /> Loading team…
@@ -769,11 +939,12 @@ export default function ProjectDetails() {
             ) : team.length ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                 {team.map((m, i) => (
-                  <button
+                  <div
                     key={m.id}
-                    type="button"
+                    role={m.user_id ? 'button' : undefined}
+                    tabIndex={m.user_id ? 0 : undefined}
                     onClick={() => m.user_id && navigate('team', m.user_id)}
-                    disabled={!m.user_id}
+                    onKeyDown={(e) => { if (m.user_id && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); navigate('team', m.user_id); } }}
                     title={m.user_id ? `Open ${m.user_name} in Team Details` : undefined}
                     className={`flex items-center gap-2.5 p-2.5 rounded-xl bg-white border border-[#37353E]/12 text-left transition-colors ${m.user_id ? 'hover:border-[#715A5A] cursor-pointer' : 'cursor-default'}`}
                   >
@@ -783,14 +954,28 @@ export default function ProjectDetails() {
                     >
                       {(m.user_name || '?').split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase()}
                     </span>
-                    <span className="min-w-0 block">
+                    <span className="min-w-0 flex-1 block">
                       <span className="text-xs font-bold text-[#37353E] truncate block">{m.user_name}</span>
                       <span className="text-[11px] text-[#44444E] truncate block">
                         {m.project_role || 'Team member'}
                         {m.workload_pct != null ? ` · ${m.workload_pct}%` : ''}
                       </span>
                     </span>
-                  </button>
+                    {canManageTeam && (
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); removeMember(m); }}
+                        disabled={removingId === m.id}
+                        title={`Remove ${m.user_name} from this project`}
+                        aria-label={`Remove ${m.user_name} from this project`}
+                        className="p-1.5 rounded-lg border border-[#37353E]/10 text-rose-600 hover:bg-rose-50 shrink-0 disabled:opacity-40"
+                      >
+                        {removingId === m.id
+                          ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          : <Trash2 className="w-3.5 h-3.5" />}
+                      </button>
+                    )}
+                  </div>
                 ))}
               </div>
             ) : (

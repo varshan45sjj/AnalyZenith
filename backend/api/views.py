@@ -7,7 +7,7 @@ every internal role receives a multi-project scope via /api/my-projects/.
 from django.core.files.storage import default_storage
 from django.db.models import Q, Count, Sum
 from django.utils.text import get_valid_filename
-from rest_framework import status, viewsets
+from rest_framework import mixins, status, viewsets
 from rest_framework.authtoken.models import Token
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -135,6 +135,31 @@ class CanWriteTasks(BasePermission):
         if action == 'destroy':
             return role in ('Admin', 'Manager')
         return role in ('Admin', 'Manager', 'Department Head', 'Team Lead', 'Employee')
+
+
+class CanManageTeam(BasePermission):
+    """Add/remove members of a project team → Admin & Manager.
+
+    Reads stay open (AllowAny demo path, queryset-scoped as before). Writes:
+    a Manager is additionally scope-checked to the projects they manage or are
+    allocated to — on POST via the payload's `project`, on DELETE through the
+    view's `get_queryset()` (out-of-scope rows are simply not visible → 404).
+    """
+
+    message = 'Only Admin and Manager can change a project team.'
+
+    def has_permission(self, request, view):
+        if request.method in SAFE_METHODS:
+            return True
+        role = role_name(request.user)
+        if role not in ('Admin', 'Manager'):
+            return False
+        if role == 'Manager' and request.method == 'POST':
+            pid = project_pk_param(request.data.get('project'))
+            if pid is None:
+                return True  # missing/garbage project → the serializer 400s
+            return scoped_projects_for(request.user).filter(pk=pid).exists()
+        return True
 
 
 def user_profile(user):
@@ -739,10 +764,21 @@ class ExpenseViewSet(viewsets.ModelViewSet):
         return Response(self.get_serializer(expense).data, status=status.HTTP_201_CREATED)
 
 
-class ResourceAllocationViewSet(viewsets.ReadOnlyModelViewSet):
+class ResourceAllocationViewSet(mixins.CreateModelMixin, mixins.DestroyModelMixin,
+                                viewsets.ReadOnlyModelViewSet):
+    """GET stays open (scope-filtered, unchanged); POST/DELETE manage a
+    project's team after creation — Admin & Manager only (CanManageTeam).
+    Stored workload_pct / departments_involved refresh via the
+    resources/signals.py receivers on every create/delete."""
+
     queryset = ResourceAllocation.objects.select_related('project', 'user', 'department')
     serializer_class = s.ResourceAllocationSerializer
-    permission_classes = PERMISSION
+    permission_classes = [CanManageTeam]
+
+    def get_serializer_class(self):
+        if self.action == 'create':
+            return s.ResourceAllocationWriteSerializer
+        return s.ResourceAllocationSerializer
 
     def get_queryset(self):
         qs = super().get_queryset()

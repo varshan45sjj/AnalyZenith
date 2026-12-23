@@ -216,6 +216,53 @@ class ResourceAllocationSerializer(serializers.ModelSerializer):
                   'project_role', 'workload_pct', 'allocated_from', 'allocated_to', 'is_active']
 
 
+class ResourceAllocationWriteSerializer(serializers.ModelSerializer):
+    """POST /api/allocations/ — add a member to a project's team after creation.
+
+    RBAC lives in `CanManageTeam` (Admin & Manager, scope-checked); this layer
+    enforces row rules: internal staff only, no duplicate membership, sane
+    dates. Department defaults to the member's own — the resources/signals.py
+    receivers persist workload_pct and the project's departments_involved.
+    """
+
+    class Meta:
+        model = ResourceAllocation
+        fields = ['id', 'project', 'user', 'department', 'project_role',
+                  'workload_pct', 'allocated_from', 'allocated_to']
+        # the model's unique (project, user) is enforced in validate() with a
+        # friendlier message than DRF's auto UniqueTogetherValidator
+        validators = []
+
+    # optional: defaults to the member's own department in validate()
+    department = serializers.PrimaryKeyRelatedField(
+        queryset=Department.objects.all(), required=False)
+
+    def validate(self, attrs):
+        user = attrs.get('user')
+        if user is not None:
+            role = user.role.name if user.role_id else None
+            if role == 'Client':
+                raise serializers.ValidationError({'user': 'Clients cannot be added to a project team.'})
+            if not attrs.get('department'):
+                if user.department_id:
+                    attrs['department'] = user.department
+                else:
+                    raise serializers.ValidationError(
+                        {'department': f'{user.full_name} has no department — assign one first.'})
+        frm, to = attrs.get('allocated_from'), attrs.get('allocated_to')
+        if frm and to and to < frm:
+            raise serializers.ValidationError({'allocated_to': 'End date must be on or after the start date.'})
+        project, member = attrs.get('project'), attrs.get('user')
+        if project is not None and member is not None:
+            dup = ResourceAllocation.objects.filter(project=project, user=member)
+            if self.instance is not None:
+                dup = dup.exclude(pk=self.instance.pk)
+            if dup.exists():
+                raise serializers.ValidationError(
+                    {'user': f'{member.full_name} is already on this project team.'})
+        return attrs
+
+
 # ── Tasks ────────────────────────────────────────────────────────────────
 class MilestoneSerializer(serializers.ModelSerializer):
     project_code = serializers.CharField(source='project.project_code', read_only=True)

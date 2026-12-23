@@ -844,6 +844,10 @@ class TaskViewSet(viewsets.ModelViewSet):
                 q |= Q(project__in=scope)
             if role in ('Manager', 'Department Head', 'Employee'):
                 q |= Q(assignee=user)
+            # you can always see tasks you created — creation is role-based
+            # (not scope-based), so without this a Department Head creating on
+            # a foreign project would 404 on their own task immediately after
+            q |= Q(created_by=user)
             if role == 'Department Head' and user.department_id:
                 q |= Q(department=user.department)
             if q:
@@ -912,6 +916,16 @@ class TaskViewSet(viewsets.ModelViewSet):
             new_name = task.assignee.full_name if task.assignee else 'Unassigned'
             if old_name != new_name:
                 log_task_activity(task, user, 'assignee_changed', f'{old_name} -> {new_name}')
+            # reassignment through PATCH mirrors transfer: the new holder is told
+            actor = user.id if user.is_authenticated else None
+            if task.assignee_id and task.assignee_id != actor:
+                notify(
+                    [task.assignee_id], 'Task assigned',
+                    f'{task.task_code} — {task.title} was assigned to you.',
+                    project=task.project,
+                    link_url=f'/tasks/{task.id}',
+                    category=Notification.Category.TASK,
+                )
 
     # ── Comments: GET/POST /api/tasks/<id>/comments/ ────────────────────────
     @action(detail=True, methods=['get', 'post'], url_path='comments')
@@ -1058,7 +1072,8 @@ class TaskViewSet(viewsets.ModelViewSet):
             return Response({'assignee': ['Choose an employee to transfer this task to.']}, status=status.HTTP_400_BAD_REQUEST)
         try:
             new_assignee = User.objects.select_related('role').get(pk=assignee_id, is_active=True)
-        except User.DoesNotExist:
+        except (User.DoesNotExist, ValueError, TypeError):
+            # ValueError/TypeError: malformed UUID in the payload (would 500 otherwise)
             return Response({'assignee': ['Selected user was not found.']}, status=status.HTTP_400_BAD_REQUEST)
         if role_name(new_assignee) == 'Client':
             return Response({'assignee': ['Tasks cannot be assigned to a Client.']}, status=status.HTTP_400_BAD_REQUEST)

@@ -34,7 +34,10 @@ class UserBriefSerializer(serializers.ModelSerializer):
 
 class UserSerializer(serializers.ModelSerializer):
     role_name = serializers.CharField(source='role.name', read_only=True)
-    department = serializers.IntegerField(source='department_id', read_only=True)
+    # UUID, not IntegerField: int(UUID) serialized as a JSON number lost
+    # precision in JS (7.337e+37) and broke every consumer of /users/?department
+    # (Assign-Task auto-fill, Admin department filter)
+    department = serializers.UUIDField(source='department_id', read_only=True)
     department_name = serializers.CharField(source='department.name', read_only=True, default=None)
     # performance_pct / workload_pct are STORED columns (accounts_user) kept in
     # sync by the signal receivers in tasks/signals.py + resources/signals.py;
@@ -919,7 +922,7 @@ class TaskCreateSerializer(serializers.ModelSerializer):
 
     project = serializers.PrimaryKeyRelatedField(queryset=Project.objects.all())
     assignee = serializers.PrimaryKeyRelatedField(
-        queryset=User.objects.all(), required=False, allow_null=True, default=None)
+        queryset=User.objects.filter(is_active=True), required=False, allow_null=True, default=None)
     department = serializers.PrimaryKeyRelatedField(
         queryset=Department.objects.all(), required=False, allow_null=True, default=None)
     milestone = serializers.PrimaryKeyRelatedField(
@@ -931,16 +934,32 @@ class TaskCreateSerializer(serializers.ModelSerializer):
         fields = ['id', 'task_code', 'project', 'title', 'description', 'priority', 'status',
                   'due_date', 'estimated_hours', 'assignee', 'department', 'milestone']
 
+    def validate_assignee(self, user):
+        """Eligible assignees: active internal staff — Clients never get tasks
+        (mirrors the transfer rule); deactivated accounts are not selectable."""
+        if user is None:
+            return user
+        if not user.is_active:
+            raise serializers.ValidationError('Cannot assign a task to a deactivated user.')
+        if user.role_id and user.role.name == 'Client':
+            raise serializers.ValidationError('Tasks cannot be assigned to a Client.')
+        return user
+
     def create(self, validated_data):
+        # `created_by` is injected by TaskViewSet.perform_create via
+        # serializer.save(created_by=user) — pop it instead of passing the kwarg
+        # a second time (that raised TypeError: got multiple values for
+        # keyword argument 'created_by' on every task creation).
         request = self.context.get('request')
-        actor = request.user if request is not None and request.user.is_authenticated else None
+        actor = validated_data.pop('created_by', None) or (
+            request.user if request is not None and request.user.is_authenticated else None)
         task = Task.objects.create(created_by=actor, **validated_data)
         if task.assignee_id:
             Notification.objects.create(
                 recipient_id=task.assignee_id, project=task.project,
-                category=Notification.Category.SYSTEM,
+                category=Notification.Category.TASK,
                 title='Task assigned',
                 body=f'{task.task_code} — {task.title} was assigned to you.',
-                link_url='/task',
+                link_url=f'/tasks/{task.id}',
             )
         return task

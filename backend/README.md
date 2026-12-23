@@ -136,6 +136,11 @@ Rules enforced in code:
   Employee / Team Lead submit a **change request** → notifies PM / Dept Head →
   applied automatically on approval.
 - Task transfer → Admin / Manager / Dept Head only.
+- Task assignment → `POST /api/tasks/` (Admin / Manager / Dept Head / Team Lead) and
+  `PATCH /api/tasks/<id>/transfer/` (Admin / Manager / Dept Head). Assignees must be
+  **active internal staff** (Clients → 400); every create / reassign / transfer writes
+  a `tasks_taskactivity` row and notifies the new holder with a `/tasks/<id>` deep link.
+  Creators always keep read access to tasks they created, even off-scope.
 - Project team management → **POST/DELETE `/allocations/`** (add/remove members after
   creation) is **Admin & Manager only**; a Manager is scope-checked to the projects they
   manage or are allocated to (out-of-scope DELETE → 404). Clients can never be added,

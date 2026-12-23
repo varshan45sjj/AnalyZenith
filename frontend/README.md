@@ -94,6 +94,16 @@ Rows and cards are real entities — clicking them opens the matching detail pag
   scoped project (footer disabled when scope is *All Projects*); the create-project
   wizard lands **on the project it just created**.
 
+### Assign Task (Task Details)
+
+The **Assign Task** modal (Admin / Manager / Department Head) POSTs `/api/tasks/` with
+`project`, `assignee` and `department` UUIDs plus `priority`, `due_date` and an explicit
+`status: 'To Do'`. The assignee picker lists active internal staff only (Clients are
+also rejected server-side with 400), and picking someone auto-fills their department.
+Every create / reassign / transfer is logged to `tasks_taskactivity` and notifies the
+assignee (deep link `/tasks/<id>`); **Transfer Task** notifies the previous and new
+holder.
+
 ### Team management (Project Details → Assigned Team)
 
 Admin & Manager get **+ Add member** — an inline form with a staff picker (role +

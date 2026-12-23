@@ -1231,7 +1231,10 @@ function AssignTaskModal({ defaultProjectId, onClose, onCreated }) {
     Promise.all([getRequest('/users/'), getRequest('/departments/')])
       .then(([u, d]) => {
         if (!alive) return;
-        setUsers((Array.isArray(u) ? u : u.results || []).filter((x) => (x.role_name || x.role) !== 'Client'));
+        // eligible assignees: internal staff, active accounts only (backend
+        // re-validates: Clients / deactivated users -> 400)
+        setUsers((Array.isArray(u) ? u : u.results || [])
+          .filter((x) => (x.role_name || x.role) !== 'Client' && x.is_active !== false));
         setDepartments(Array.isArray(d) ? d : d.results || []);
       })
       .catch(() => { if (alive) showToast('Could not load form data'); });
@@ -1245,13 +1248,14 @@ function AssignTaskModal({ defaultProjectId, onClose, onCreated }) {
     setErrors([]);
     try {
       const payload = {
-        project: form.project,
+        project: form.project,            // UUID — accounts/projects id
         title: form.title.trim(),
         description: form.description.trim(),
         priority: form.priority,
+        status: 'To Do',                  // valid Task.Status choice (model default)
         due_date: form.due_date || null,
-        assignee: form.assignee || null,
-        department: form.department || null,
+        assignee: form.assignee || null,  // UUID — accounts_user id
+        department: form.department || null, // UUID — accounts_department id
       };
       const created = await postRequest('/tasks/', payload);
       onCreated(created.task_code || 'Task');
@@ -1327,7 +1331,19 @@ function AssignTaskModal({ defaultProjectId, onClose, onCreated }) {
             </label>
             <label className="block">
               <span className="block font-semibold text-[#37353E] mb-1">Assignee</span>
-              <select value={form.assignee} onChange={(e) => setForm({ ...form, assignee: e.target.value })} className={inputCls}>
+              <select
+                value={form.assignee}
+                onChange={(e) => {
+                  const u = users.find((x) => x.id === e.target.value);
+                  setForm((f) => ({
+                    ...f,
+                    assignee: e.target.value,
+                    // default Department to the assignee's own (a valid department_id)
+                    department: f.department || (u && u.department) || '',
+                  }));
+                }}
+                className={inputCls}
+              >
                 <option value="">Unassigned…</option>
                 {users.map((u) => <option key={u.id} value={u.id}>{u.full_name} · {u.role_name || u.role}</option>)}
               </select>

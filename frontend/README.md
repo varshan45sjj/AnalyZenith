@@ -126,7 +126,10 @@ RBAC on `POST/DELETE /api/allocations/`.
 - The **Project Scope switcher** renders only on project-facing pages (Project, Task,
   Team, Budget, Reports). Dashboard, Admin Modules, Settings and Notifications are
   global pages with no selector (`GLOBAL_PAGES` in `data.js`).
-- The TopBar shows the static page title — there is no breadcrumb bar.
+- The TopBar shows no page title; the path lives in the access ribbon as clickable
+  breadcrumbs: `Dashboard / <Module> / <Project when scoped> / <entity>` (task code /
+  member name / sub-tab). Every parent segment navigates back to its level, the last
+  segment is the current page. Global pages never show a project segment.
 - The **sidebar** hides/locks items per role (e.g. Client never sees Admin).
 - `settings` is `Own Account` for **every** role — the Settings page is available to all.
 - `adminTabs(role)` filters the tabs inside Admin Modules (e.g. non-admins only see

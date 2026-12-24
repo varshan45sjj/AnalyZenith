@@ -63,8 +63,6 @@ export function TopBar({ onToggleSidebar, unread }) {
             </span>
             <span className="hidden sm:inline text-sm font-bold tracking-tight text-white">AnalyZenith</span>
           </button>
-          <span className="text-white/25 hidden sm:inline">/</span>
-          <h1 className="text-sm sm:text-base font-semibold text-white/95 truncate">{PAGE_TITLES[page]}</h1>
           {/* Project Scope switcher — project-facing pages only; global pages
               (Dashboard / Admin / Settings / Notifications) stay clean */}
           {!GLOBAL_PAGES.includes(page) && (

@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { AppProvider, useApp } from './ui';
 import { TopBar, Sidebar, Modals } from './chrome';
 import { hasAccess, accessLevel, MODULE_LABELS } from './access';
+import { GLOBAL_PAGES } from './data';
+import { getRequest } from './api';
 import { fetchNotifications, markNotifRead, markAllNotifsRead } from './notifications';
 
 import Login from './pages/Login';
@@ -15,6 +17,86 @@ import Notifications from './pages/Notifications';
 import AdminModules from './pages/AdminModules';
 import Settings from './pages/Settings';
 import ProjectWizard from './wizard';
+
+// =========================================================
+// Path breadcrumbs inside the access ribbon:
+// Dashboard / <Module> / <Project when scoped> / <entity>
+// Every parent segment navigates back to that level; the last
+// segment is the current page (plain text).
+// =========================================================
+function PathCrumbs() {
+  const { page, detail, navigate, activeProject } = useApp();
+  // Entity label for detail routes (task code / member name):
+  // undefined = loading ('…'), null = fetch failed / none -> level dropped.
+  const [entity, setEntity] = useState(undefined);
+
+  useEffect(() => {
+    let alive = true;
+    if (page === 'task' && detail) {
+      setEntity(undefined);
+      getRequest(`/tasks/${detail}/`)
+        .then((t) => { if (alive) setEntity(t.task_code || null); })
+        .catch(() => { if (alive) setEntity(null); });
+      return () => { alive = false; };
+    }
+    if (page === 'team' && detail) {
+      setEntity(undefined);
+      getRequest(`/users/${detail}/`)
+        .then((u) => { if (alive) setEntity(u.full_name || null); })
+        .catch(() => { if (alive) setEntity(null); });
+      return () => { alive = false; };
+    }
+    setEntity(null);
+    return undefined;
+  }, [page, detail]);
+
+  const crumbs = [{ label: 'Dashboard', go: () => navigate('dashboard') }];
+  if (page !== 'dashboard') {
+    crumbs.push({ label: MODULE_LABELS[page] || page, go: () => navigate(page) });
+  }
+  const isGlobal = GLOBAL_PAGES.includes(page);
+
+  if (page === 'project' && activeProject) {
+    crumbs.push({ label: activeProject.name }); // current level = the scoped project
+  } else {
+    if (activeProject && !isGlobal) {
+      crumbs.push({ label: activeProject.name, go: () => navigate('project') });
+    }
+    if (page === 'admin' && detail === 'user-access') {
+      crumbs.push({ label: 'User Access' });
+    } else if ((page === 'task' || page === 'team') && detail) {
+      if (entity === undefined) crumbs.push({ label: '…' });
+      else if (entity) crumbs.push({ label: entity });
+    }
+  }
+
+  return (
+    <>
+      {crumbs.map((c, i) => {
+        const last = i === crumbs.length - 1;
+        return (
+          <span key={`${c.label}-${i}`} className="flex items-center gap-1.5 min-w-0">
+            {i > 0 && <span aria-hidden="true" className="text-[#37353E]/30">/</span>}
+            {last ? (
+              <span className="font-semibold text-[#44444E] truncate max-w-[10rem] sm:max-w-[16rem]" title={c.label}>
+                {c.label}
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={c.go}
+                title={`Go to ${c.label}`}
+                className="font-medium text-[#44444E]/70 hover:text-[#715A5A] hover:underline truncate max-w-[8rem] sm:max-w-[13rem]"
+              >
+                {c.label}
+              </button>
+            )}
+          </span>
+        );
+      })}
+    </>
+  );
+}
 
 function Workspace() {
   const { page, detail, navigate, role, user, showToast, workload } = useApp();
@@ -143,7 +225,7 @@ function Workspace() {
               {user?.full_name} · {role}
             </span>
             <span className="text-[#37353E]/30">/</span>
-            <span className="font-semibold text-[#44444E]">{MODULE_LABELS[page]}</span>
+            <PathCrumbs />
             <span className="px-2 py-0.5 rounded-md border border-[#37353E]/15 bg-white font-bold text-[#37353E]">
               Access: {level}
             </span>

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Copy, Activity, ArrowRight, Plus, ListTodo, X, Loader2, AlertTriangle, UserPlus, GitCommitHorizontal, Check, Paperclip, Trash2, Link2, Upload, CheckSquare } from 'lucide-react';
+import { Copy, Activity, ArrowRight, Plus, ListTodo, X, Loader2, AlertTriangle, UserPlus, GitCommitHorizontal, Check, Paperclip, Trash2, Link2, Upload, CheckSquare, Clock, CheckCircle2, Search, ExternalLink } from 'lucide-react';
 import { useApp, ProgressBar, copyText } from '../ui';
 import { TSK_STAGES } from '../data';
 import { canUpdateTask, canAssignTask, canCompleteTask, canChangeTaskDueDate, accessLevel } from '../access';
 import { getRequest, postRequest, patchRequest, deleteRequest, uploadRequest, mediaUrl } from '../api';
 import { relTime } from '../notifications';
+import { useLiveSync } from '../realtime';
 
 const NEXT_LABEL = { 'To Do': 'Start Task', 'In Progress': 'Submit for Review', 'In Review': 'Mark Completed', Completed: 'Reopen Task' };
 const NEXT_STAGE = { 'To Do': 'In Progress', 'In Progress': 'In Review', 'In Review': 'Completed', Completed: 'In Progress' };
@@ -86,11 +87,19 @@ export default function TaskDetails({ taskId }) {
     getRequest(`/tasks/${q}`)
       .then((rows) => {
         const list = Array.isArray(rows) ? rows : rows.results || [];
-        setTasks(list);
+        // Keep detail-only fields (completion_report) the list endpoint omits.
+        setTasks((prev) => list.map((row) => {
+          const old = prev.find((t) => t.id === row.id);
+          return old && old.completion_report && !row.completion_report
+            ? { ...row, completion_report: old.completion_report }
+            : row;
+        }));
+        // /tasks (no deep link) stays on the All-Projects overview — a task is
+        // only auto-selected when /tasks/:taskId asks for one (item 4).
         setSelectedId((cur) => {
           const want = taskIdRef.current || cur;
           if (want && list.some((t) => t.id === want)) return want;
-          return list[0]?.id || null;
+          return taskIdRef.current ? list[0]?.id || null : null;
         });
       })
       .catch(() => showToast('Could not load tasks'))
@@ -100,15 +109,25 @@ export default function TaskDetails({ taskId }) {
   useEffect(loadTasks, [activeProject?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Deep link /tasks/:taskId — select that task (fetch it when it sits
-  // outside the current Project Switcher scope).
+  // outside the current Project Switcher scope). Leaving the deep link
+  // returns to the All-Projects overview.
   useEffect(() => {
-    if (!taskId) return;
-    setSelectedId(taskId);
-    if (!tasks.some((t) => t.id === taskId)) {
-      getRequest(`/tasks/${taskId}/`)
-        .then((row) => setTasks((list) => (list.some((t) => t.id === row.id) ? list : [row, ...list])))
-        .catch(() => showToast('That task is not in your scope.'));
+    if (!taskId) {
+      setSelectedId(null);
+      return;
     }
+    setSelectedId(taskId);
+    // Always fetch the detail row: the list endpoint does not carry
+    // completion_report, which the Completion Report card needs (item 4b).
+    getRequest(`/tasks/${taskId}/`)
+      .then((row) => setTasks((list) => {
+        const idx = list.findIndex((t) => t.id === row.id);
+        if (idx === -1) return [row, ...list];
+        const next = list.slice();
+        next[idx] = { ...next[idx], ...row };
+        return next;
+      }))
+      .catch(() => { if (!tasks.some((t) => t.id === taskId)) showToast('That task is not in your scope.'); });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [taskId]);
 
@@ -333,6 +352,19 @@ export default function TaskDetails({ taskId }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId]);
 
+  // Real-time (item 7): task / comment / completion-report / dependency /
+  // attachment changes made in another session silently refresh this page —
+  // no reload, no focus loss (a form keeps whatever the user typed).
+  useLiveSync(['task', 'task_comment', 'completion_report', 'task_dependency', 'task_attachment'], () => {
+    loadTasks();
+    if (selectedId) {
+      loadComments(selectedId);
+      loadActivity(selectedId);
+      loadDeps(selectedId);
+      loadAttachments(selectedId);
+    }
+  });
+
   const logActivity = (text, dot = '#715A5A') =>
     setActivity([{ text, dot }, ...activity]);
 
@@ -385,83 +417,217 @@ export default function TaskDetails({ taskId }) {
       .finally(() => setPostingComment(false));
   };
 
-  const picker = (
-    <div className="space-y-5">
-      {/* Task picker: real tasks with auto task_code (Project Switcher aware) */}
-      <section className="bg-white rounded-2xl border border-[#37353E]/15 shadow-sm p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-bold text-[#37353E] flex items-center gap-2">
-            <ListTodo className="w-4 h-4 text-[#715A5A]" />
-            <span>Tasks{activeProject ? ` · ${activeProject.project_code}` : ''}</span>
-            <span className="text-[11px] font-semibold text-[#44444E] bg-[#D3DAD9]/50 px-2 py-0.5 rounded-full">
-              {tasks.length}
-            </span>
-          </h3>
-          {mayAssign && (
-            <button
-              type="button" onClick={() => setAssignOpen(true)}
-              title="Assign work (Admin, Manager, Department Head)"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-[#715A5A] hover:bg-[#5E4A4A] text-white transition-colors"
-            >
-              <UserPlus className="w-3.5 h-3.5" /> Assign Task
-            </button>
-          )}
-        </div>
+  // ---- All-Projects overview (item 4): four filterable sections ----------
+  const [ovSearch, setOvSearch] = useState('');
+  const [ovPriority, setOvPriority] = useState('All');
+  const [ovAssignee, setOvAssignee] = useState('All');
+  const [ovSection, setOvSection] = useState('All');
 
-        {loadingTasks ? (
-          <p className="flex items-center gap-2 text-xs text-[#44444E] py-3">
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#715A5A]" /> Loading tasks…
-          </p>
-        ) : tasks.length ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-            {tasks.map((t) => {
-              const on = t.id === selectedId;
-              return (
-                <button
-                  key={t.id} type="button" onClick={() => selectTask(t.id)}
-                  className={`text-left p-2.5 rounded-xl border transition-all ${
-                    on ? 'border-[#715A5A] bg-[#715A5A]/8' : 'border-[#37353E]/12 hover:border-[#715A5A]/50'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span
-                      onClick={(e) => { e.stopPropagation(); copyText(t.task_code, `Copied ${t.task_code}`, showToast); }}
-                      title="Click to copy task code"
-                      className="inline-flex items-center gap-1 font-mono text-[10px] font-bold bg-[#37353E] text-white px-1.5 py-0.5 rounded cursor-pointer"
-                    >
-                      {t.task_code} <Copy className="w-2.5 h-2.5 opacity-70" />
-                    </span>
-                    <span className={`px-1.5 py-0.5 rounded-full text-[9px] font-bold border ${STATUS_PILL[t.status] || STATUS_PILL['To Do']}`}>
-                      {t.status}
-                    </span>
-                  </div>
-                  <p className="text-xs font-bold text-[#37353E] mt-1.5 truncate">{t.title}</p>
-                  <p className="text-[10px] text-[#44444E] truncate">
-                    {t.assignee_name || 'Unassigned'} · {t.priority} priority
-                    {t.due_date ? ` · due ${t.due_date}` : ''}
-                  </p>
-                </button>
-              );
-            })}
-          </div>
-        ) : (
-          <p className="text-xs text-[#44444E] bg-[#D3DAD9]/25 border border-[#37353E]/10 rounded-xl px-3.5 py-4">
-            No tasks in scope{mayAssign ? ' — use Assign Task to create the first one.' : '.'}
-          </p>
-        )}
-      </section>
-    </div>
+  const sectionOf = (t) =>
+    (t.status === 'Blocked' ? 'Blocked'
+      : t.status === 'Completed' ? 'Completed'
+        : t.status === 'In Progress' || t.status === 'In Review' ? 'Active'
+          : 'Upcoming');
+
+  const OV_SECTIONS = [
+    { id: 'Upcoming', label: 'Upcoming', hint: 'Assigned, not started yet', Icon: Clock, tone: 'text-sky-600 bg-sky-50 border-sky-200', dot: 'bg-sky-500' },
+    { id: 'Active', label: 'In Progress / Active', hint: 'Being worked on right now', Icon: Activity, tone: 'text-[#715A5A] bg-[#715A5A]/10 border-[#715A5A]/30', dot: 'bg-[#715A5A]' },
+    { id: 'Blocked', label: 'Blocked', hint: 'Waiting on a dependency', Icon: AlertTriangle, tone: 'text-rose-600 bg-rose-50 border-rose-200', dot: 'bg-rose-500' },
+    { id: 'Completed', label: 'Completed', hint: 'Delivered with a report', Icon: CheckCircle2, tone: 'text-emerald-600 bg-emerald-50 border-emerald-200', dot: 'bg-emerald-500' },
+  ];
+
+  const ovQuery = ovSearch.trim().toLowerCase();
+  const ovAssignees = [...new Set(tasks.map((t) => t.assignee_name || 'Unassigned'))].sort();
+  const ovFiltered = tasks.filter((t) => {
+    if (ovPriority !== 'All' && t.priority !== ovPriority) return false;
+    if (ovAssignee !== 'All' && (t.assignee_name || 'Unassigned') !== ovAssignee) return false;
+    if (!ovQuery) return true;
+    return [t.task_code, t.title, t.project_code, t.assignee_name]
+      .filter(Boolean)
+      .some((v) => String(v).toLowerCase().includes(ovQuery));
+  });
+  const ovBuckets = OV_SECTIONS.map((s) => ({ ...s, rows: ovFiltered.filter((t) => sectionOf(t) === s.id) }));
+  const ovVisible = ovSection === 'All' ? ovBuckets : ovBuckets.filter((s) => s.id === ovSection);
+  const ovFilteredOut = ovFiltered.length !== tasks.length;
+
+  const taskCard = (t) => (
+    <button
+      key={t.id}
+      type="button"
+      onClick={() => selectTask(t.id)}
+      title={`Open ${t.task_code} — ${t.title}`}
+      className="w-full text-left p-2.5 rounded-xl border border-[#37353E]/12 hover:border-[#715A5A]/50 hover:bg-[#715A5A]/5 transition-all"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-mono text-[10px] font-bold bg-[#37353E] text-white px-1.5 py-0.5 rounded">{t.task_code}</span>
+        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-[#D3DAD9]/70 text-[#44444E] truncate">
+          {t.project_code || '—'}
+        </span>
+      </div>
+      <p className="text-xs font-bold text-[#37353E] mt-1.5 leading-snug line-clamp-2">{t.title}</p>
+      <p className="text-[10px] text-[#44444E] mt-1 truncate">
+        {t.assignee_name || 'Unassigned'} · {t.priority}
+      </p>
+      <p className={`text-[10px] mt-0.5 ${t.due_date && t.due_date < new Date().toISOString().slice(0, 10) && t.status !== 'Completed' ? 'text-rose-600 font-semibold' : 'text-[#44444E]/80'}`}>
+        {t.due_date ? `Due ${t.due_date}` : 'No due date'}
+      </p>
+    </button>
   );
 
-  // Clean slate (0 tasks) — show the picker + an empty state, nothing else.
+  const overview = (
+    <section className="bg-white rounded-2xl border border-[#37353E]/15 shadow-sm p-4 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-bold text-[#37353E] flex items-center gap-2">
+          <ListTodo className="w-4 h-4 text-[#715A5A]" />
+          <span>All-Projects overview{activeProject ? ` · ${activeProject.project_code}` : ''}</span>
+          <span className="text-[11px] font-semibold text-[#44444E] bg-[#D3DAD9]/50 px-2 py-0.5 rounded-full">
+            {loadingTasks ? '…' : tasks.length}
+          </span>
+        </h3>
+        {mayAssign && (
+          <button
+            type="button" onClick={() => setAssignOpen(true)}
+            title="Assign work (Admin, Manager, Department Head)"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-[#715A5A] hover:bg-[#5E4A4A] text-white transition-colors"
+          >
+            <UserPlus className="w-3.5 h-3.5" /> Assign Task
+          </button>
+        )}
+      </div>
+
+      {/* Filters — search, priority, assignee, section */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative flex-1 min-w-[190px]">
+          <Search className="w-3.5 h-3.5 text-[#44444E] absolute left-2.5 top-1/2 -translate-y-1/2" />
+          <input
+            value={ovSearch} onChange={(e) => setOvSearch(e.target.value)}
+            placeholder="Search task code, title, project or assignee…"
+            className="w-full rounded-xl border border-[#37353E]/15 pl-8 pr-3 py-2 text-xs text-[#37353E] focus:outline-none focus:ring-2 focus:ring-[#715A5A]/30"
+          />
+        </div>
+        <select
+          value={ovPriority} onChange={(e) => setOvPriority(e.target.value)}
+          aria-label="Filter by priority"
+          className="rounded-xl border border-[#37353E]/15 px-3 py-2 text-xs text-[#37353E] bg-white focus:outline-none focus:ring-2 focus:ring-[#715A5A]/30"
+        >
+          {['All', 'Critical', 'High', 'Medium', 'Low'].map((p) => (
+            <option key={p} value={p}>{p === 'All' ? 'All priorities' : `${p} priority`}</option>
+          ))}
+        </select>
+        <select
+          value={ovAssignee} onChange={(e) => setOvAssignee(e.target.value)}
+          aria-label="Filter by assignee"
+          className="rounded-xl border border-[#37353E]/15 px-3 py-2 text-xs text-[#37353E] bg-white focus:outline-none focus:ring-2 focus:ring-[#715A5A]/30 max-w-[190px]"
+        >
+          <option value="All">All assignees</option>
+          {ovAssignees.map((n) => <option key={n} value={n}>{n}</option>)}
+        </select>
+        {(ovQuery || ovPriority !== 'All' || ovAssignee !== 'All' || ovSection !== 'All') && (
+          <button
+            type="button"
+            onClick={() => { setOvSearch(''); setOvPriority('All'); setOvAssignee('All'); setOvSection('All'); }}
+            className="px-3 py-2 rounded-xl text-xs font-semibold bg-[#D3DAD9]/50 text-[#44444E] hover:bg-[#D3DADAD]/70"
+          >
+            Clear
+          </button>
+        )}
+      </div>
+
+      <div className="flex flex-wrap gap-1.5">
+        {[{ id: 'All', label: 'All', n: ovFiltered.length, dot: 'bg-[#37353E]' }, ...ovBuckets.map((s) => ({ id: s.id, label: s.label, n: s.rows.length, dot: s.dot }))].map((p) => (
+          <button
+            key={p.id} type="button" onClick={() => setOvSection(p.id)}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors ${
+              ovSection === p.id
+                ? 'border-[#715A5A] bg-[#715A5A] text-white'
+                : 'border-[#37353E]/15 bg-white text-[#44444E] hover:border-[#715A5A]/50'
+            }`}
+          >
+            <span className={`w-1.5 h-1.5 rounded-full ${ovSection === p.id ? 'bg-white' : p.dot}`} />
+            {p.label} <span className="opacity-70">{p.n}</span>
+          </button>
+        ))}
+      </div>
+
+      {loadingTasks ? (
+        <p className="flex items-center gap-2 text-xs text-[#44444E] py-3">
+          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#715A5A]" /> Loading tasks…
+        </p>
+      ) : ovFiltered.length ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+          {ovVisible.map((s) => (
+            <div key={s.id} className="rounded-2xl border border-[#37353E]/12 bg-[#D3DAD9]/15 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-bold border ${s.tone}`}>
+                  <s.Icon className="w-3.5 h-3.5" /> {s.label}
+                </span>
+                <span className="text-[11px] font-bold text-[#37353E]">{s.rows.length}</span>
+              </div>
+              <p className="text-[10px] text-[#44444E]">{s.hint}</p>
+              <div className="space-y-2">
+                {s.rows.length ? s.rows.map(taskCard) : (
+                  <p className="text-[11px] text-[#44444E] bg-white/70 border border-[#37353E]/10 rounded-xl px-3 py-3 text-center">
+                    Nothing here.
+                  </p>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="text-xs text-[#44444E] bg-[#D3DAD9]/25 border border-[#37353E]/10 rounded-xl px-3.5 py-4">
+          {tasks.length && ovFilteredOut
+            ? 'No tasks match the current filters — clear them to see everything.'
+            : mayAssign
+              ? 'No tasks in scope — use Assign Task to create the first one.'
+              : 'No tasks in your scope yet. Tasks appear here once they are assigned to you.'}
+        </p>
+      )}
+    </section>
+  );
+
+  // Compact switcher shown above the detail view (the full overview lives
+  // on /tasks so the detail page stays focused).
+  const switcher = (
+    <section className="bg-white rounded-2xl border border-[#37353E]/15 shadow-sm px-4 py-3 flex flex-wrap items-center gap-2.5">
+      <button
+        type="button" onClick={() => navigate('/tasks')}
+        title="Back to the All-Projects overview"
+        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-[#D3DAD9]/50 text-[#44444E] hover:bg-[#D3DADAD] hover:text-[#37353E]"
+      >
+        <ListTodo className="w-3.5 h-3.5" /> All-Projects overview
+      </button>
+      <select
+        aria-label="Switch task"
+        value={selectedId || ''}
+        onChange={(e) => e.target.value && selectTask(e.target.value)}
+        className="rounded-xl border border-[#37353E]/15 px-3 py-2 text-xs font-semibold text-[#37353E] bg-white focus:outline-none focus:ring-2 focus:ring-[#715A5A]/30 max-w-full"
+      >
+        {tasks.map((t) => (
+          <option key={t.id} value={t.id}>{t.task_code} — {t.title}</option>
+        ))}
+      </select>
+      <span className="text-[11px] text-[#44444E]">{tasks.length} task{tasks.length === 1 ? '' : 's'} in scope</span>
+      {mayAssign && (
+        <button
+          type="button" onClick={() => setAssignOpen(true)}
+          className="ml-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-[#715A5A] hover:bg-[#5E4A4A] text-white"
+        >
+          <UserPlus className="w-3.5 h-3.5" /> Assign Task
+        </button>
+      )}
+    </section>
+  );
+
+  // No task selected → the All-Projects overview (item 4) + empty state.
   if (!selected) {
     return (
       <div className="space-y-5">
-        {picker}
-        {!loadingTasks && (
+        {overview}
+        {!loadingTasks && !tasks.length && (
           <section className="bg-white rounded-2xl border border-[#37353E]/15 shadow-sm p-8 sm:p-12 text-center space-y-3">
             <ListTodo className="w-8 h-8 mx-auto text-[#715A5A]/60" />
-            <h3 className="text-sm font-bold text-[#37353E]">No task selected</h3>
+            <h3 className="text-sm font-bold text-[#37353E]">No tasks yet</h3>
             <p className="text-xs text-[#44444E] max-w-sm mx-auto leading-relaxed">
               {mayAssign
                 ? 'No tasks yet — use Assign Task to create the first one. Tasks are stored in MySQL and appear here as soon as they are assigned.'
@@ -484,7 +650,7 @@ export default function TaskDetails({ taskId }) {
 
   return (
     <div className="space-y-5">
-      {picker}
+      {switcher}
 
       {/* Task header */}
       <section className="bg-white rounded-2xl border border-[#37353E]/15 shadow-sm p-5 space-y-4">
@@ -615,6 +781,62 @@ export default function TaskDetails({ taskId }) {
 
         <ProgressBar pct={progress} h="h-2.5" />
       </section>
+
+      {/* Completion report card (item 4b) — commit SHA + clickable git link */}
+      {selected.completion_report && (
+        <section className="bg-white rounded-2xl border border-emerald-200 shadow-sm p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-[#37353E] flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600" /> Completion Report
+            </h3>
+            <span className="text-[11px] text-[#44444E]">
+              {selected.completion_report.submitted_by_name ? `${selected.completion_report.submitted_by_name} · ` : ''}
+              <span title={new Date(selected.completion_report.submitted_at).toLocaleString()}>
+                {relTime(selected.completion_report.submitted_at)}
+              </span>
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#37353E] text-white font-mono font-bold">
+              <GitCommitHorizontal className="w-3.5 h-3.5" />
+              {selected.completion_report.git_commit_id}
+            </span>
+            {selected.completion_report.git_commit_url ? (
+              <a
+                href={selected.completion_report.git_commit_url}
+                target="_blank" rel="noreferrer noopener"
+                title={selected.completion_report.git_commit_url}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 font-semibold hover:bg-emerald-100 max-w-full"
+              >
+                <Link2 className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">View commit</span>
+                <ExternalLink className="w-3 h-3 shrink-0" />
+              </a>
+            ) : (
+              <span className="px-2.5 py-1 rounded-lg bg-[#D3DAD9]/40 text-[#44444E] text-[11px]">
+                No commit link recorded
+              </span>
+            )}
+          </div>
+
+          {selected.completion_report.report_summary && (
+            <p className="text-xs text-[#44444E] leading-relaxed whitespace-pre-wrap">
+              {selected.completion_report.report_summary}
+            </p>
+          )}
+
+          {selected.completion_report.report_file && (
+            <a
+              href={mediaUrl(selected.completion_report.report_file)}
+              target="_blank" rel="noreferrer"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#715A5A] hover:underline"
+            >
+              <Paperclip className="w-3.5 h-3.5" /> Open the attached report file
+            </a>
+          )}
+        </section>
+      )}
 
       {/* Row 1: description + checklist / timeline */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
@@ -1091,12 +1313,17 @@ const COMMIT_RE = /^[0-9a-fA-F]{7,40}$/;
 function CompleteReportModal({ task, onClose, onCompleted }) {
   const { showToast } = useApp();
   const [gitCommit, setGitCommit] = useState('');
+  const [gitUrl, setGitUrl] = useState('');
   const [summary, setSummary] = useState('');
   const [busy, setBusy] = useState(false);
   const [errors, setErrors] = useState([]);
 
   const commitOk = COMMIT_RE.test(gitCommit.trim());
   const summaryOk = summary.trim().length >= 10;
+  const urlRaw = gitUrl.trim();
+  // Optional: when present it must be a real http(s) commit permalink
+  // (GitHub / GitLab / Azure DevOps) — the backend validates it too.
+  const urlOk = !urlRaw || /^https?:\/\/\S+$/.test(urlRaw);
 
   const submit = async (e) => {
     e.preventDefault();
@@ -1109,10 +1336,15 @@ function CompleteReportModal({ task, onClose, onCompleted }) {
       setErrors(['Completion report must be at least 10 characters.']);
       return;
     }
+    if (!urlOk) {
+      setErrors(['Git link must start with http:// or https://.']);
+      return;
+    }
     setBusy(true);
     try {
       const data = await postRequest(`/tasks/${task.id}/complete/`, {
         git_commit_id: gitCommit.trim(),
+        git_commit_url: urlRaw,
         report_summary: summary.trim(),
       });
       onCompleted(data, data.completion_report || {});
@@ -1180,6 +1412,27 @@ function CompleteReportModal({ task, onClose, onCompleted }) {
           </label>
 
           <label className="block">
+            <span className="block font-semibold text-[#37353E] mb-1">
+              Git Link for recent commit
+              <span className="ml-1.5 text-[10px] font-normal text-[#44444E]/70">— optional</span>
+            </span>
+            <div className="relative">
+              <Link2 className="w-3.5 h-3.5 text-[#44444E] absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text" inputMode="url" maxLength={500}
+                placeholder="https://github.com/org/repo/commit/…"
+                value={gitUrl} onChange={(e) => setGitUrl(e.target.value)}
+                className={`${inputCls} pl-8 ${urlRaw && !urlOk ? 'border-rose-300' : ''}`}
+              />
+            </div>
+            <span className={`block mt-0.5 text-[10px] ${urlRaw && !urlOk ? 'text-rose-600 font-semibold' : 'text-[#44444E]/70'}`}>
+              {urlRaw && !urlOk
+                ? 'Must start with http:// or https://.'
+                : 'GitHub / GitLab / Azure DevOps permalink — shown as a clickable link on the report card.'}
+            </span>
+          </label>
+
+          <label className="block">
             <span className="block font-semibold text-[#37353E] mb-1">Completion Report *</span>
             <textarea
               rows={4} required minLength={10} placeholder="What was delivered, how it was verified, and any follow-ups…"
@@ -1199,7 +1452,7 @@ function CompleteReportModal({ task, onClose, onCompleted }) {
               Cancel
             </button>
             <button
-              type="submit" disabled={busy || !commitOk || !summaryOk}
+              type="submit" disabled={busy || !commitOk || !summaryOk || !urlOk}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-[#715A5A] hover:bg-[#5E4A4A] text-white disabled:opacity-50"
             >
               {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}

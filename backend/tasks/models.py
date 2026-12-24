@@ -193,6 +193,9 @@ class TaskCompletionReport(models.Model):
         related_name='task_completion_reports',
     )
     git_commit_id = models.CharField(max_length=40)
+    # Clickable commit permalink (GitHub/GitLab/Azure DevOps …) — optional,
+    # validated as an http(s) URL, shown on the Completion Report card.
+    git_commit_url = models.CharField(max_length=500, null=True, blank=True)
     report_summary = models.TextField(blank=True, default='')
     report_file = models.FileField(upload_to='task_reports/%Y/%m/', null=True, blank=True)
     submitted_at = models.DateTimeField(auto_now_add=True)

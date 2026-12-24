@@ -30,26 +30,36 @@ const BASE = 'http://127.0.0.1:8000/api';   // backend must be running first
 ```
 frontend/src/
 ├── main.jsx              # mount + global styles
-├── App.jsx               # Workspace: route → page map, RBAC guard, 60 s notification poll
-├── ui.jsx                # AppCtx (useApp): auth, navigation, project scope, toast
-│                         #   + lightweight path router (ROUTE_FOR / parsePath)
-├── chrome.jsx            # TopBar (access chip, bell, profile menu), Sidebar, Modals
+├── App.jsx               # Workspace: route → page map, RBAC guard, notifications feed,
+│                         #   wrapped in <RealtimeSyncProvider>
+├── ui.jsx                # AppCtx (useApp): auth, navigation, project scope, toast,
+│                         #   updateUser (live avatar/status reflection)
+├── realtime.jsx          # RealtimeSyncProvider + useLiveSync (WebSocket live sync, item 7)
+├── Avatar.jsx            # shared avatar: profile photo with initials fallback (item 6)
+├── chrome.jsx            # TopBar (access chip, bell, avatar profile menu), Sidebar, Modals
 ├── access.js             # ACCESS_MATRIX (module × role), hasAccess/accessLevel, adminTabs
-├── api.js                # fetch client: token header, ApiError, get/post/patch/delete, media URLs
+├── api.js                # fetch client: token header, ApiError, get/post/patch/delete/upload,
+│                         #   media URLs, liveUpdatesUrl()
 ├── notifications.js      # fetch / mark-read helpers for the poll
 ├── data.js               # PAGE_TITLES, NAV_ITEMS, ROLES, fmtINR (₹, en-IN)
-├── wizard.jsx            # project-creation wizard (client, INR budget, milestones)
+├── wizard.jsx            # project-creation wizard (client, INR budget, milestones,
+│                         #   **requirements file attachments** — multipart, item 5)
 └── pages/
     ├── Login.jsx         # sign-in + seeded-accounts table with one-click "Fill"
     ├── Dashboard.jsx     # role-scoped stats from /stats/ + /my-projects/; summary & progress cards tap through to the project page
     ├── ProjectDetails.jsx# project tabs: tasks, milestones, deliverables, team, documents, budget
+    │                     #   + requirement-doc download links (item 5)
     ├── TaskDetails.jsx   # comments, activity feed, progress, transfer, completion report
+    │                     #   + All-Projects overview sections (item 4) + git commit link
     ├── TeamDetails.jsx   # directory + profile deep link (stored performance/workload %)
+    │                     #   + project member cards & progress view (item 3)
     ├── BudgetDetails.jsx # budget, cost history (₹), extra-funds requests, add-budget picker
+    │                     #   + per-project budget cards (item 3)
     ├── Reports.jsx       # charts; "Employee performance" tab needs /users/ (staff-only)
+    │                     #   + per-project analytics cards (item 3)
     ├── Notifications.jsx # notification center, mark-all-read
     ├── AdminModules.jsx  # admin tabs incl. User Access (search + filters) and audit logs
-    └── Settings.jsx      # profile card + self-service password change (every role)
+    └── Settings.jsx      # profile photo, live status, notification preferences, password (item 6)
 ```
 
 ## Routing
@@ -60,13 +70,13 @@ Deep links work on refresh (path parser in `ui.jsx`); the sidebar just calls `na
 |---|---|
 | `/` , `/dashboard` | Dashboard |
 | `/project` | Project Details (active project from the switcher) — with **All Projects** scope it renders the **Overall Project View**: one card per project (name, PM, budget, spent, progress, start/due, given/completed tasks, latest task-activity summary); tap a card to drill in |
-| `/tasks` , `/tasks/:id` | Task list / Task Details — clicking a task card in Project Details or a Dashboard "Upcoming Deadlines" row opens **that** task at `/tasks/:id` |
+| `/tasks` , `/tasks/:id` | **All-Projects overview** (no task selected): filterable sections **Upcoming / In Progress / Blocked / Completed** with search + priority + assignee filters; clicking a card (or a Team/Project link) opens **that** task at `/tasks/:id`, where a compact switcher jumps between tasks |
 | `/team` , `/team/:id` | Team list / member profile |
 | `/budget` | Budget Details |
 | `/reports` | Reports & Analytics |
 | `/notifications` | Notifications Center |
 | `/admin` , `/admin/user-access` | Admin Modules (User Access tab deep-linkable) |
-| `/settings` | Settings (profile + change password) |
+| `/settings` | Settings (profile photo, live status, notification preferences, change password — every role) |
 
 Unknown or unauthorized paths fall back to the Dashboard — the same mechanism the
 Backend's403s rely on (e.g. `/team` for a Client, `/admin` for non-admins).
@@ -113,6 +123,67 @@ the create wizard; each member card has a **Remove** (confirm dialog; assigned t
 stay with the person). Buttons are hidden for other roles and the backend re-checks
 RBAC on `POST/DELETE /api/allocations/`.
 
+## Project cards (item 3)
+
+Three pages open with a **card row above their existing content**; clicking a card
+drills into that project (a `← All projects` button resets the row):
+
+- **Budget** — per project: name, code, budget / spent / remaining ₹ and a utilisation
+  bar; selecting one loads that project's cost breakdown below.
+- **Reports** — per project: status pill, tasks done/total, completion bar and manager;
+  selecting one loads that project's analytics.
+- **Team** — per project: **assigned members only** (initials avatar, name, role, live
+  status dot — Clients are never listed); expanding a card opens the **Overall Task
+  Management & Progress View**: totals, completed vs pending, completion %, workload
+  distribution and a task list with clickable employee/task links.
+
+## Task overview & completion report (item 4)
+
+`/tasks` with no id renders the **All-Projects overview** — four filterable sections
+(Upcoming, In Progress/Active, Blocked, Completed) with search, priority and assignee
+filters. The **Mark as Completed** modal collects the commit SHA, an optional **Git Link
+for recent commit** (GitHub/GitLab/Azure DevOps permalink, `http(s)`-validated, sent as
+`git_commit_url`) and the report text/file; the Completion Report card then shows the SHA
+plus a clickable **View commit** link.
+
+## Requirement documents (item 5)
+
+The create-project wizard posts **FormData** (`multipart/form-data`) with a
+`requirements_files` multi-file input (PDF/DOC/DOCX/TXT/…); unsupported types are skipped
+with a warning. Project Details lists the stored files as download links on the
+`Requirements:` line.
+
+## Settings (item 6)
+
+`Settings.jsx` is available to every role and covers:
+
+- **Profile photo** — upload/remove via `POST/DELETE /api/accounts/me/avatar/`
+  (≤ 2 MB); the new image is pushed through `useApp().updateUser()` so the top bar,
+  sidebar, Team Details and comments update immediately (initials fallback everywhere
+  via the shared `Avatar` component).
+- **Live status** — Available / Busy / On Leave / **In Meeting**, optimistic then
+  confirmed by `PATCH /api/accounts/me/settings/`.
+- **Notifications** — Quiet Hours (enabled + start/end times), Auto-DND while In
+  Meeting, and the role-specific event toggles rendered from `event_keys`
+  (`[[id, label], …]`); one PATCH saves the block.
+- **Change password** — unchanged self-service flow.
+
+## Realtime live sync (item 7)
+
+`realtime.jsx` exports `RealtimeSyncProvider` (wraps the app in `App.jsx`) and the
+`useLiveSync(entities, refetch)` hook:
+
+- Opens `ws://…/ws/live-updates/?token=<token>`; **exponential-backoff reconnect**
+  (1 s → 30 s) and, while the socket is down, a **silent 25 s polling tick** so pages
+  keep refreshing.
+- Messages (`<domain>_updated`) trigger an **in-place refetch** — no reload, no lost
+  form focus or scroll position.
+- Wired into Dashboard, Project/Task/Team/Budget/Reports pages, Notifications and Admin
+  Modules; the bell feed in `App.jsx` refreshes on the same events (the 60 s poll
+  remains as the fallback).
+
+
+
 ## RBAC (frontend)
 
 `access.js` mirrors the backend's stored `Role.permissions`:
@@ -144,16 +215,20 @@ RBAC on `POST/DELETE /api/allocations/`.
 
 ## API client (`api.js`)
 
-- `getRequest / postRequest / patchRequest / deleteRequest` — JSON helpers.
+- `getRequest / postRequest / patchRequest / deleteRequest` — JSON helpers;
+  `uploadRequest` posts `FormData` (avatar, requirements files) without a JSON content type.
 - `ApiError` carries `status` and parsed `data`; pages render field errors inline.
-- `mediaUrl()` absolutizes attachment/document URLs against the API origin.
+- `mediaUrl()` absolutizes attachment/document URLs against the API origin;
+  `liveUpdatesUrl()` builds the WebSocket endpoint from the stored token.
 - Failures surface as toasts (`useApp().showToast`) or inline error states.
 
 ## Notifications polling
 
 `App.jsx` polls `GET /notifications/?mine=true` **every 60,000 ms** and silently updates
 the bell badge + center; the interval **pauses while the tab is hidden** and resumes on
-focus. Comments/activity on an open task refresh on the same cadence.
+focus. Comments/activity on an open task refresh on the same cadence. The realtime feed
+(see *Realtime live sync*) refreshes the same state the moment a `<domain>_updated`
+message arrives, so the poll only matters while the socket is down.
 
 ## Admin → User Access
 

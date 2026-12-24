@@ -3,6 +3,7 @@ import { useApp, ProgressBar } from '../ui';
 import { fmtUSD } from '../data';
 import { canLogExpense, canRequestFunds, canApproveFunds, accessLevel, accessTone } from '../access';
 import { getRequest, postRequest, ApiError } from '../api';
+import { useLiveSync } from '../realtime';
 
 const HIST_PILLS = ['All', 'Budget Created', 'Budget Approved', 'Expense Logged', 'Extra Funds Requested', 'Extra Funds Approved', 'Extra Funds Rejected'];
 const EMPTY = 'text-xs text-[#44444E] bg-[#D3DAD9]/25 border border-[#37353E]/10 rounded-xl px-3.5 py-4';
@@ -31,8 +32,16 @@ export default function BudgetDetails({ openBudgetModal }) {
   const [reqs, setReqs] = useState([]);
   const [costs, setCosts] = useState([]);
   const [loading, setLoading] = useState(true);
+  // Every budget in the caller's scope (unfiltered) — drives the project
+  // cards above the breakdown (item 3) even while a single project is scoped.
+  const [cardBudgets, setCardBudgets] = useState([]);
 
   const scopeQuery = activeProject?.id ? `?project=${activeProject.id}` : '';
+
+  const loadCards = () =>
+    getRequest('/budgets/')
+      .then((b) => setCardBudgets(Array.isArray(b) ? b : b.results || []))
+      .catch(() => { /* keep the last card strip */ });
 
   useEffect(() => {
     let alive = true;
@@ -50,6 +59,7 @@ export default function BudgetDetails({ openBudgetModal }) {
       })
       .catch(() => { if (alive) { setBudgets([]); setReqs([]); setCosts([]); } })
       .finally(() => { if (alive) setLoading(false); });
+    if (alive) loadCards();
     return () => { alive = false; };
   }, [scopeQuery]);
 
@@ -75,7 +85,12 @@ export default function BudgetDetails({ openBudgetModal }) {
         setCosts(Array.isArray(h) ? h : h.results || []);
       })
       .catch(() => { setBudgets([]); setReqs([]); setCosts([]); });
+    loadCards();
   };
+
+  // Real-time (item 7): budget/expense/project changes made elsewhere
+  // (another session, a modal write) silently refresh this page.
+  useLiveSync(['budget', 'expense', 'cost_history', 'extra_funds_request', 'project'], load);
 
   const mayExpense = canLogExpense(role);     // Admin / Manager
   const mayRequest = canRequestFunds(role);   // + Department Head
@@ -298,6 +313,85 @@ export default function BudgetDetails({ openBudgetModal }) {
             Recorded in cost history as “Budget Created” with your account and timestamp.
           </p>
         </div>
+      )}
+
+      {/* Item 3 — project budget cards; click loads that project's breakdown */}
+      {!loading && cardBudgets.length > 0 && (
+        <section className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#44444E]">
+              Project budgets
+              <span className="ml-2 font-semibold normal-case tracking-normal text-[#44444E]/70">
+                {activeProject ? `· ${activeProject.name} selected` : '· click a card to load its breakdown'}
+              </span>
+            </h3>
+            {activeProject && (
+              <button
+                type="button"
+                onClick={() => setActiveProject('all')}
+                title="Show the breakdown across all projects in scope"
+                className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-[#37353E] text-white hover:bg-[#2C2A33]"
+              >
+                ← All projects
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+            {cardBudgets.map((b) => {
+              const t = Number(b.total_amount || 0);
+              const s = Number(b.spent_amount || 0);
+              const r = t - s;
+              const u = t ? (s / t) * 100 : 0;
+              const active = !!activeProject && activeProject.project_code === b.project_code;
+              return (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => b.project_id && setActiveProject(b.project_id)}
+                  title={`Load the ${b.project_code} budget breakdown`}
+                  className={`text-left bg-white rounded-2xl border p-4 shadow-sm transition-all ${
+                    active
+                      ? 'border-[#715A5A] ring-2 ring-[#715A5A]/25'
+                      : 'border-[#37353E]/15 hover:border-[#715A5A]/50 hover:shadow-md'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="text-sm font-bold text-[#37353E] truncate">{b.project_name}</p>
+                    <span className="font-mono text-[10px] font-bold bg-[#D3DAD9] text-[#37353E] px-1.5 py-0.5 rounded shrink-0">
+                      {b.project_code}
+                    </span>
+                  </div>
+                  <div className="mt-2.5 grid grid-cols-3 gap-1.5 text-center">
+                    <div>
+                      <p className="text-[10px] text-[#44444E]">Budget</p>
+                      <p className="text-xs font-bold text-[#37353E]">{fmtUSD(t)}</p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-[#44444E]">Spent</p>
+                      <p className="text-xs font-bold text-[#715A5A]">{fmtUSD(s)}</p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-[#44444E]">Remaining</p>
+                      <p className={`text-xs font-bold ${r < 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
+                        {fmtUSD(r)}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="mt-2.5 flex items-center gap-2">
+                    <ProgressBar
+                      pct={u}
+                      color={u > 90 ? '#e11d48' : u > 75 ? '#d97706' : '#715A5A'}
+                      h="h-1.5"
+                    />
+                    <span className="text-[10px] font-bold text-[#44444E] w-9 text-right">
+                      {u.toFixed(0)}%
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
       )}
 
       {!hasBudget && !loading && (

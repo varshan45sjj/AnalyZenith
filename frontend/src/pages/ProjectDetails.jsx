@@ -5,6 +5,7 @@ import { fmtINR } from '../data';
 import { canEditProject, canManageProjectDept, canCreateProject, canChangeProjectDueDate } from '../access';
 import { getRequest, postRequest, patchRequest, deleteRequest, uploadRequest, mediaUrl } from '../api';
 import { relTime } from '../notifications';
+import { useLiveSync } from '../realtime';
 
 // Human labels for tasks_taskactivity.action (fallback: the raw action).
 const ACT_LABEL = {
@@ -118,6 +119,17 @@ export default function ProjectDetails() {
   // Real project from the Project Switcher — null while "All Projects" is selected
   const live = activeProject || null;
   const showOverall = !live && myProjects.length > 0;
+
+  // Requirement documents (item 5) — download links on Project Details.
+  // `requirement_documents` comes from the API; the legacy fallback parses
+  // the semicolon-joined `requirements_doc_blob` URL list.
+  const reqDocs = live?.requirement_documents?.length
+    ? live.requirement_documents
+    : String(live?.requirements_doc_blob || '')
+      .split(';')
+      .map((u) => u.trim())
+      .filter(Boolean)
+      .map((url) => ({ url, title: decodeURIComponent(url.split('/').pop() || 'Download') }));
 
   // Overall view: budget spend per project (Budget rows are RBAC-scoped)
   // + the newest task-activity row per project (GET /task-activity/latest/)
@@ -264,6 +276,19 @@ export default function ProjectDetails() {
       .catch(() => setRequests([]));
   };
   useEffect(() => { loadRequests(live?.id); }, [live?.id, role]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Real-time (item 7): project / milestone / task / document changes made in
+  // another session refresh this page silently (no reload, no focus loss).
+  useLiveSync(['project', 'milestone', 'task', 'project_document', 'allocation'], () => {
+    refreshProjects();
+    if (!live?.id) return;
+    loadDocs(live.id);
+    loadTeam(live.id);
+    loadRequests(live.id);
+    getRequest(`/milestones/?project=${live.id}`)
+      .then((rows) => setMilestones(Array.isArray(rows) ? rows : rows.results || []))
+      .catch(() => { /* keep the last milestone list */ });
+  });
 
   // Direct milestone create (Admin / Manager / Department Head)
   const addMilestone = async () => {
@@ -786,7 +811,24 @@ export default function ProjectDetails() {
                 </p>
                 <p>
                   <strong className="text-[#37353E]">Requirements:</strong>{' '}
-                  <OrNotProvided value={live.requirements_doc_blob} />
+                  {reqDocs.length ? (
+                    <span className="inline-flex flex-wrap gap-1.5 align-middle">
+                      {reqDocs.map((d, i) => (
+                        <a
+                          key={d.id || `${d.url}-${i}`}
+                          href={mediaUrl(d.url)}
+                          target="_blank" rel="noreferrer"
+                          title={`Download ${d.title || 'requirement document'}`}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#715A5A]/10 text-[#715A5A] text-[11px] font-semibold hover:bg-[#715A5A]/20 border border-[#715A5A]/20"
+                        >
+                          <FileText className="w-3 h-3 shrink-0" />
+                          <span className="max-w-[180px] truncate">{d.title || 'Download'}</span>
+                        </a>
+                      ))}
+                    </span>
+                  ) : (
+                    <OrNotProvided value={live.requirements_doc_blob} />
+                  )}
                 </p>
                 <p>
                   <strong className="text-[#37353E]">Expected Outcomes:</strong>{' '}

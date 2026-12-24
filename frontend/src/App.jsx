@@ -5,8 +5,10 @@ import { hasAccess, accessLevel, MODULE_LABELS } from './access';
 import { GLOBAL_PAGES } from './data';
 import { getRequest } from './api';
 import { fetchNotifications, markNotifRead, markAllNotifsRead } from './notifications';
+import { useLiveSync } from './realtime';
 
 import Login from './pages/Login';
+import { RealtimeSyncProvider } from './realtime';
 import Dashboard from './pages/Dashboard';
 import ProjectDetails from './pages/ProjectDetails';
 import TaskDetails from './pages/TaskDetails';
@@ -117,6 +119,10 @@ function Workspace() {
     fetchNotifications()
       .then(setNotifs)
       .catch(() => { /* server unreachable — keep last feed */ });
+
+  // Real-time: a new notification (or any polling tick while the WS is
+  // down) silently refreshes the feed — no reload, no lost focus.
+  useLiveSync(['notification'], loadNotifs);
 
   useEffect(() => {
     if (!user) { setNotifs([]); return; }
@@ -272,7 +278,9 @@ function Gate() {
 export default function App() {
   return (
     <AppProvider>
-      <Gate />
+      <RealtimeSyncProvider>
+        <Gate />
+      </RealtimeSyncProvider>
     </AppProvider>
   );
 }

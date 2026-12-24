@@ -4,23 +4,22 @@ import { useApp, Ring, ProgressBar } from '../ui';
 import { canCreateProject } from '../access';
 import { getRequest } from '../api';
 import { fetchNotifications } from '../notifications';
+import { useLiveSync } from '../realtime';
 
 const PROGRESS_BARS = ['#715A5A', '#44444E', 'rgba(113,90,90,0.75)'];
 const fmtDue = (d) => new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 
 export default function Dashboard() {
-  const { navigate, role, myProjects, activeProject, setActiveProject, openProjectWizard, workload } = useApp();
+  const { navigate, role, myProjects, activeProject, setActiveProject, openProjectWizard, workload, refreshProjects } = useApp();
   const [pageIdx, setPageIdx] = useState(0);
   const [taskStats, setTaskStats] = useState({}); // project_id -> {total, done}
   const [taskRows, setTaskRows] = useState([]);   // raw rows → upcoming deadlines
   const [notifs, setNotifs] = useState([]);       // latest 4 API notifications
 
   // Per-project task progress (RBAC-scoped by the backend)
-  useEffect(() => {
-    let alive = true;
+  const loadStats = () => {
     getRequest('/tasks/')
       .then((rows) => {
-        if (!alive) return;
         const list = Array.isArray(rows) ? rows : rows.results || [];
         const map = {};
         list.forEach((t) => {
@@ -33,17 +32,24 @@ export default function Dashboard() {
         setTaskStats(map);
       })
       .catch(() => { /* keep zeroed stats */ });
-    return () => { alive = false; };
-  }, [myProjects]);
+  };
+  useEffect(loadStats, [myProjects]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Recent notifications preview (same feed as the bell badge)
-  useEffect(() => {
-    let alive = true;
+  const loadNotifs = () => {
     fetchNotifications()
-      .then((rows) => { if (alive) setNotifs(rows.slice(0, 4)); })
+      .then((rows) => setNotifs(rows.slice(0, 4)))
       .catch(() => { /* keep empty */ });
-    return () => { alive = false; };
-  }, []);
+  };
+  useEffect(() => { loadNotifs(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Real-time (item 7): live events / polling ticks refresh the rings,
+  // deadlines and notification preview in place — never a page reload.
+  useLiveSync(['task', 'project', 'notification'], () => {
+    loadStats();
+    loadNotifs();
+    if (typeof refreshProjects === 'function') refreshProjects();
+  });
 
   // Live scope: the user's own projects (Project Switcher aware).
   // No static fallback — an empty workspace renders empty states below.

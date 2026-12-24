@@ -25,6 +25,20 @@ export function clearSession() {
   localStorage.removeItem(USER_KEY);
 }
 
+/** Merge fields into the stored session user (avatar, availability, …) so a
+ *  Settings change reflects immediately after reloads too. */
+export function patchStoredUser(patch) {
+  try {
+    const cur = JSON.parse(localStorage.getItem(USER_KEY) || 'null');
+    if (!cur) return null;
+    const next = { ...cur, ...patch };
+    localStorage.setItem(USER_KEY, JSON.stringify(next));
+    return next;
+  } catch {
+    return null;
+  }
+}
+
 export class ApiError extends Error {
   constructor(message, status, data = null) {
     super(message);
@@ -117,6 +131,13 @@ const API_ORIGIN = BASE.replace(/\/api$/, '');
  *  project documents come back as `/media/…`. */
 export const mediaUrl = (url) =>
   (!url ? '' : /^https?:\/\//i.test(url) ? url : `${API_ORIGIN}${url}`);
+
+/** WebSocket endpoint for real-time live sync (item 7) — same origin as
+ *  the REST API, authenticated with the DRF token as a query param. */
+export function liveUpdatesUrl(token = getToken()) {
+  const origin = API_ORIGIN.replace(/^http/, 'ws'); // http→ws, https→wss
+  return `${origin}/ws/live-updates/?token=${encodeURIComponent(token || '')}`;
+}
 
 // ---- multi-project scope (Project Switcher) ------------------------------
 export const myProjectsRequest = () => request('/my-projects/');

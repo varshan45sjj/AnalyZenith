@@ -8,6 +8,7 @@ import { useApp } from './ui';
 import { PAGE_TITLES, NAV_ITEMS, fmtINR, GLOBAL_PAGES } from './data';
 import { accessLevel, hasAccess } from './access';
 import { getRequest, postRequest, ApiError } from './api';
+import Avatar from './Avatar';
 
 const ICONS = {
   'layout-dashboard': LayoutDashboard,
@@ -20,9 +21,6 @@ const ICONS = {
   'shield-check': ShieldCheck,
   settings: SettingsIcon,
 };
-
-const initials = (name) =>
-  (name || '?').split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
 
 // =========================================================
 // Sticky top application bar (#37353E)
@@ -103,9 +101,7 @@ export function TopBar({ onToggleSidebar, unread }) {
               type="button" onClick={(e) => { e.stopPropagation(); setProfileOpen((v) => !v); }}
               className="flex items-center gap-2 p-1 pr-2 rounded-full bg-[#44444E] hover:bg-[#4f4f5b] border border-white/10 transition-colors"
             >
-              <span className="w-7 h-7 rounded-full bg-[#715A5A] text-white text-xs font-bold flex items-center justify-center">
-                {initials(user?.full_name)}
-              </span>
+              <Avatar user={user} size={28} bg="#715A5A" title={user?.full_name} />
               <span className="hidden md:inline text-xs font-medium text-white/90">{user?.full_name}</span>
               <ChevronDown className="w-3 h-3 text-white/60 hidden md:inline" />
             </button>
@@ -152,8 +148,17 @@ export function TopBar({ onToggleSidebar, unread }) {
 // =========================================================
 // Collapsible left sidebar (#37353E) — RBAC-gated modules
 // =========================================================
+// Live-status dot colours for the signed-in user (item 6).
+const AVAIL_DOT = {
+  Available: 'bg-emerald-500',
+  Busy: 'bg-amber-500',
+  'On Leave': 'bg-rose-500',
+  'In Meeting': 'bg-violet-500',
+};
+
 export function Sidebar({ open, collapsed, onClose, unread }) {
-  const { page, navigate, role, myProjects, activeProject, activeProjectId, workload } = useApp();
+  const { page, navigate, role, user, myProjects, activeProject, activeProjectId, workload } = useApp();
+  const status = user?.availability || 'Available';
   return (
     <>
       {open && (
@@ -218,8 +223,21 @@ export function Sidebar({ open, collapsed, onClose, unread }) {
           })}
         </div>
 
-        {/* Footer: active project context (click → Project Details) */}
-        <div className="p-3 border-t border-white/10">
+        {/* Footer: signed-in user (item 6) + active project context */}
+        <div className="p-3 border-t border-white/10 space-y-2.5">
+          <div className="flex items-center gap-2.5 px-1">
+            <Avatar user={user} size={30} bg="#715A5A" title={`${user?.full_name || ''} · ${status}`} />
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-semibold text-white truncate">{user?.full_name || '—'}</p>
+              <p className="text-[10px] text-white/50 truncate">
+                {role}{user?.designation ? ` · ${user.designation}` : ''}
+              </p>
+            </div>
+            <span
+              title={`Live status: ${status}`}
+              className={`w-2 h-2 rounded-full shrink-0 ${AVAIL_DOT[status] || 'bg-slate-400'}`}
+            />
+          </div>
           <button
             type="button"
             onClick={() => activeProject && navigate('project')}

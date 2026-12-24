@@ -8,11 +8,14 @@ as a JSON API consumed by the React SPA in `frontend/`.
 
 ```
 backend/
-├── core/            # Django project (settings, urls, wsgi)
+├── core/            # Django project (settings, urls, wsgi) + ASGI (daphne),
+│                    #            Channels: consumers.py / realtime.py (WebSocket live sync)
 ├── api/             # DRF layer — all viewsets, RBAC guards, auth endpoints
 ├── accounts/        # Domain A — Role, User (custom), Department, AuditLog,
 │                    #            Attendance (accounts_attendance),
-│                    #            ClientProfile (accounts_clientprofile)
+│                    #            ClientProfile (accounts_clientprofile),
+│                    #            UserPreferences (accounts_userpreferences, item 6),
+│                    #            prefs.py — role event catalog + notification gating
 ├── projects/        # Domain B — Project, ProjectDepartment (M:N), ProjectDocument
 │                    #            + signals → stored departments_involved
 ├── finance/         # Domain C — Budget, DepartmentAllocation, Expense,
@@ -55,8 +58,13 @@ cd backend
 $env:DJANGO_SECRET_KEY = '<generate-a-secret>'
 $env:DB_PASSWORD       = '<database-password>'
 ..\venv\Scripts\python.exe manage.py migrate
-..\venv\Scripts\python.exe manage.py runserver 0.0.0.0:8000
+..\venv\Scripts\python.exe manage.py runserver 0.0.0.0:8000   # daphne ASGI — HTTP + WebSocket
 ```
+
+The dev server is **ASGI** (`core/asgi.py`, daphne), so one process serves both the REST
+API and the `/ws/live-updates/` WebSocket. `channels` + `channels-redis` are pinned in
+`requirements.txt`; when Redis is not reachable the channel layer falls back to
+`InMemoryChannelLayer` (single-process only) — see **Realtime** below.
 
 The backend also accepts `DB_NAME`, `DB_HOST`, `DB_PORT`, and `DB_USER`.
 `scripts/setup_mysql.py` requires `MYSQL_ROOT_PASSWORD`; `scripts/create_admin.py`
@@ -87,8 +95,10 @@ Base URL: `http://127.0.0.1:8000/api` — token auth (`Authorization: Token …`
 | POST | `/auth/login/` | `{email, password}` → `{token, user}` |
 | GET | `/auth/me/` | session restore / profile |
 | POST | `/auth/logout/` | invalidates the presented token |
-| PATCH | `/accounts/me/status/` | self availability flag |
+| PATCH | `/accounts/me/status/` | self availability flag (`Available` / `Busy` / `On Leave` / `In Meeting`) |
 | PATCH | `/accounts/me/password/` | self-service password change (all roles): verifies current password, 8–128 chars, must differ from current; audit-logged; session survives |
+| GET/PATCH | `/accounts/me/settings/` | **item 6** — preferences payload: `role`, `availability`, `avatar_url`, `quiet_hours_enabled/start/end`, `dnd_in_meeting`, `event_keys` (`[[id, label], …]` for the caller's role) + `event_preferences`; PATCH persists only catalog keys + quiet-hours/DND/availability |
+| POST/DELETE | `/accounts/me/avatar/` | **item 6** — multipart profile image (≤ 2 MB, PNG/JPG/WEBP/GIF/SVG) stored under `media/avatars/`; DELETE falls back to initials |
 | GET/POST | `/accounts/me/attendance/` | My Day check-in / check-out |
 
 ### Resource routers (DRF ViewSets)
@@ -97,7 +107,7 @@ Base URL: `http://127.0.0.1:8000/api` — token auth (`Authorization: Token …`
 |---|---|
 | Identity | `/roles/`, `/departments/`, `/users/`, `/team/`, `/clients/`, `/audit-logs/` |
 | Admin | `/admin/users/`, `/admin/roles/`, `/users/<id>/employee-id/` |
-| Projects | `/projects/`, `/my-projects/`, `/project-documents/`, `/stats/` |
+| Projects | `/projects/` (**multipart/form-data** — see *Requirement documents*), `/my-projects/`, `/project-documents/`, `/stats/` |
 | Project sub-resources | `/projects/<id>/milestones/`, `/projects/<id>/deliverables/`, `/projects/<id>/budget/` |
 | Finance | `/budgets/` (+`/budgets/<id>/approve/`), `/expenses/`, `/extra-funds/`, `/cost-history/` |
 | Resources | `/allocations/` (+ **POST/DELETE** — team management) |
@@ -115,7 +125,8 @@ Base URL: `http://127.0.0.1:8000/api` — token auth (`Authorization: Token …`
 | GET | `/task-activity/latest/` | newest activity row **per project** in the caller's RBAC scope — powers the Overall Project View cards |
 | PATCH | `/tasks/<id>/progress/` | progress %; completing syncs assignee performance |
 | PATCH | `/tasks/<id>/due-date/` | due-date change |
-| POST | `/tasks/<id>/complete/` | completion report: **text OR file OR both** + valid `git_commit_id` (multipart) |
+| GET | `/tasks/<id>/` | single task incl. `completion_report` (report card survives list refetches) |
+| POST | `/tasks/<id>/complete/` | completion report: **text OR file OR both** + valid `git_commit_id` (multipart) and an optional **`git_commit_url`** (must start `http://`/`https://` — GitHub/GitLab/Azure DevOps permalink, shown as a clickable link on the report card) |
 | PATCH/POST | `/tasks/<id>/transfer/` | reassign — Admin / Manager / Dept Head only |
 
 ## RBAC
@@ -167,6 +178,54 @@ Migrations `accounts/0004` and `projects/0006` backfill existing rows.
 - `log_task_activity()`, `notify()` and `_audit()` are **best-effort** — they can never
   block or fail the main action.
 
+## Requirement documents (item 5)
+
+`POST /api/projects/` accepts **`multipart/form-data`** (the create wizard always sends
+FormData). Nested JSON fields are stringified and re-decoded server-side via
+`QueryDict.setlist`. Files land in `requirements_files` (multiple allowed, PDF / DOC / DOCX /
+TXT / RTF / MD / CSV / XLS(X) / PPT(X) / ODT; `.exe` and other types are skipped with a
+warning) and are persisted twice:
+
+- `projects_project.requirements_doc_blob` — the first accepted file (legacy single-doc field), and
+- one `projects_projectdocument` row per file with **`doc_type='Requirement'`** under
+  `media/project_requirements/<project_id>/`.
+
+`GET /api/projects/` exposes them as `requirement_documents` (title + URL) for the
+download links on Project Details.
+
+## Notification preferences (item 6)
+
+`accounts_userpreferences` (1:1 with `accounts.User`) drives **who actually gets
+notified**, enforced inside `notify()` via `accounts/prefs.py::should_notify()`:
+
+- **Quiet Hours** (`quiet_hours_enabled`, `quiet_hours_start/end`, window may wrap
+  midnight) — non-critical notifications are held outside the window.
+- **Auto-DND while In Meeting** (`dnd_in_meeting`, default **on**) — while the user's
+  `accounts_user.availability` is `In Meeting`, non-critical notifications are suppressed.
+- **Role event toggles** (`event_preferences` JSON) — `ROLE_EVENTS` defines the catalog
+  per role (Admin: registrations / access requests / role changes / system alerts /
+  account status; Manager: project updates / budget & extra-funds requests / approvals /
+  delays / deployments; Dept Head: department task updates / blockers / review requests /
+  team updates / alerts; Employee: new assignments / deadline reminders / status changes /
+  mentions / testing tasks; Client: milestones / deliverables / approvals / deployments /
+  announcements). Missing keys default to **on**; `system_alerts` is always critical and
+  bypasses gating.
+
+## Realtime (item 7) — WebSocket live updates
+
+- **Endpoint**: `ws://<host>/ws/live-updates/?token=<DRF token>` (JWT/DRF token from
+  login; a bad token is rejected at handshake → HTTP 403 / close 4001).
+- **Groups** (joined with strict RBAC in `core/consumers.py`):
+  `global_updates`, `user_<id>`, `project_<id>` (only projects in the caller's
+  `scoped_projects_for`), `department_<id>`. **Clients join only `user_<id>`** — they
+  never receive restricted global/department/project payloads.
+- **Emitters**: model signals broadcast through `core/realtime.py::broadcast()` inside
+  `transaction.on_commit`, as
+  `{type: "<domain>_updated", entity, action, project_id, payload}`.
+- **Channel layer**: Redis when `REDIS_URL` is set (`channels_redis`), otherwise
+  `InMemoryChannelLayer` (fallback, single process).
+- Consumers: `core/consumers.py`, wiring in `core/asgi.py`.
+
 ## Key design decisions
 
 - **Custom user model** `accounts.User` (`AUTH_USER_MODEL`), UUID PK, login by `email`,
@@ -211,6 +270,7 @@ Migrations `accounts/0004` and `projects/0006` backfill existing rows.
 | `departments_department` | `accounts.Department` |
 | `accounts_user` | `accounts.User` |
 | `accounts_auditlog` | `accounts.AuditLog` |
+| `accounts_userpreferences` | `accounts.UserPreferences` (item 6 — quiet hours, DND, role event toggles) |
 | `accounts_attendance` | `accounts.Attendance` |
 | `accounts_clientprofile` | `accounts.ClientProfile` |
 | `projects_project` | `projects.Project` |

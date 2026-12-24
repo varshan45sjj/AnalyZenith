@@ -2,9 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import { Chart as ChartJS, CategoryScale, LinearScale, BarElement, ArcElement, Tooltip, Legend } from 'chart.js';
 import { Bar, Doughnut } from 'react-chartjs-2';
 import { FileSpreadsheet, FileDown, Loader2 } from 'lucide-react';
-import { useApp } from '../ui';
+import { useApp, ProgressBar } from '../ui';
 import { getRequest } from '../api';
 import { fmtUSD } from '../data';
+import { useLiveSync } from '../realtime';
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, ArcElement, Tooltip, Legend);
 
@@ -78,6 +79,24 @@ export default function Reports() {
     return () => { alive = false; };
   }, [activeProject?.id]);
 
+  // Real-time (item 7): silent in-place refetch on live events / polling
+  // ticks — charts update without a reload or a spinner flash.
+  const silentRefresh = () => {
+    Promise.all([
+      getRequest('/projects/'),
+      getRequest('/tasks/'),
+      getRequest(`/budgets/${activeProject?.id ? `?project=${activeProject.id}` : ''}`),
+    ])
+      .then(([p, t, b]) => {
+        const pick = (x) => (Array.isArray(x) ? x : x.results || []);
+        setProjects(pick(p));
+        setTasks(pick(t));
+        setBudgets(pick(b));
+      })
+      .catch(() => { /* keep last data */ });
+  };
+  useLiveSync(['project', 'task', 'budget'], silentRefresh);
+
   // Project Switcher pins the scope; everything below honours it.
   const scopedProjects = useMemo(
     () => (activeProject ? projects.filter((p) => p.id === activeProject.id) : projects),
@@ -121,12 +140,12 @@ export default function Reports() {
     labels: budgetLabels.length ? budgetLabels : ['No data'],
     datasets: [
       {
-        label: 'Approved ($)',
+        label: 'Approved (₹)',
         data: budgetLabels.length ? fBudgets.map((b) => Number(b.total_amount)) : [0],
         backgroundColor: '#37353E', borderRadius: 6,
       },
       {
-        label: 'Actual ($)',
+        label: 'Actual (₹)',
         data: budgetLabels.length ? fBudgets.map((b) => Number(b.spent_amount)) : [0],
         backgroundColor: '#715A5A', borderRadius: 6,
       },
@@ -265,6 +284,75 @@ export default function Reports() {
           </button>
         </div>
       </div>
+
+      {/* Item 3 — project analytics cards; click scopes every chart to it */}
+      {!loading && projects.length > 0 && (
+        <section className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#44444E]">
+              Projects
+              <span className="ml-2 font-semibold normal-case tracking-normal text-[#44444E]/70">
+                {activeProject ? `· ${activeProject.name} selected` : '· click a card to load that project’s analytics'}
+              </span>
+            </h3>
+            {activeProject && (
+              <button
+                type="button"
+                onClick={() => setActiveProject('all')}
+                title="Show analytics across all projects in scope"
+                className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-[#37353E] text-white hover:bg-[#2C2A33]"
+              >
+                ← All projects
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+            {projects.map((p) => {
+              const pct = Math.round(Number(p.completion_percentage) || 0);
+              const active = activeProject?.id === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => setActiveProject(p.id)}
+                  title={`Load the ${p.project_code} analytics`}
+                  className={`text-left bg-white rounded-2xl border p-4 shadow-sm transition-all ${
+                    active
+                      ? 'border-[#715A5A] ring-2 ring-[#715A5A]/25'
+                      : 'border-[#37353E]/15 hover:border-[#715A5A]/50 hover:shadow-md'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="text-sm font-bold text-[#37353E] truncate">{p.name}</p>
+                    <span className="font-mono text-[10px] font-bold bg-[#D3DAD9] text-[#37353E] px-1.5 py-0.5 rounded shrink-0">
+                      {p.project_code}
+                    </span>
+                  </div>
+                  <div className="mt-2 flex items-center justify-between gap-2">
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${statusTone(p.status)}`}>
+                      {p.status}
+                    </span>
+                    <span className="text-[10px] font-semibold text-[#44444E]">
+                      {p.tasks_completed ?? 0}/{p.tasks_total ?? 0} tasks
+                    </span>
+                  </div>
+                  <div className="mt-2.5 flex items-center gap-2">
+                    <ProgressBar
+                      pct={pct}
+                      color={pct >= 100 ? '#10b981' : pct >= 50 ? '#715A5A' : '#d97706'}
+                      h="h-1.5"
+                    />
+                    <span className="text-[10px] font-bold text-[#44444E] w-9 text-right">{pct}%</span>
+                  </div>
+                  <p className="mt-1.5 text-[10px] text-[#44444E] truncate">
+                    {p.manager_name ? `Manager · ${p.manager_name}` : ''}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* KPI strip — derived from the fetched rows */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">

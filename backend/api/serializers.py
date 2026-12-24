@@ -44,6 +44,8 @@ class UserSerializer(serializers.ModelSerializer):
     # they are read directly, never recomputed here.
     performance_pct = serializers.IntegerField(read_only=True)
     workload_pct = serializers.IntegerField(read_only=True)
+    # Profile photo (Settings → avatar upload); null → initials fallback.
+    avatar_url = serializers.SerializerMethodField()
     # Task counts still annotated in UserViewSet.get_queryset for the roster.
     tasks_assigned = serializers.SerializerMethodField()
     tasks_completed = serializers.SerializerMethodField()
@@ -51,9 +53,15 @@ class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ['id', 'employee_code', 'email', 'full_name', 'designation', 'role_name',
-                  'department', 'department_name', 'availability', 'is_active', 'is_staff',
-                  'tasks_assigned', 'tasks_completed', 'performance_pct', 'workload_pct',
-                  'last_seen_at', 'created_at']
+                  'department', 'department_name', 'availability', 'avatar_url', 'is_active',
+                  'is_staff', 'tasks_assigned', 'tasks_completed', 'performance_pct',
+                  'workload_pct', 'last_seen_at', 'created_at']
+
+    def get_avatar_url(self, obj):
+        if not obj.avatar_blob_path:
+            return None
+        from django.conf import settings
+        return settings.MEDIA_URL + obj.avatar_blob_path.lstrip('/')
 
     @staticmethod
     def _count(obj, attr):
@@ -105,6 +113,8 @@ class ProjectListSerializer(serializers.ModelSerializer):
     tasks_total = serializers.IntegerField(source='tasks.count', read_only=True)
     tasks_completed = serializers.SerializerMethodField()
     completion_percentage = serializers.FloatField(read_only=True)
+    # Requirement documents attached at create time (item 5) — download links.
+    requirement_documents = serializers.SerializerMethodField()
 
     class Meta:
         model = Project
@@ -112,7 +122,7 @@ class ProjectListSerializer(serializers.ModelSerializer):
                   'manager_id', 'client_name', 'client_email', 'departments', 'start_date',
                   'target_end_date', 'description', 'objectives', 'requirements_doc_blob',
                   'budget_total', 'tasks_total', 'tasks_completed', 'completion_percentage',
-                  'created_at']
+                  'requirement_documents', 'created_at']
 
     def get_budget_total(self, obj):
         b = obj.budgets.first()
@@ -125,6 +135,18 @@ class ProjectListSerializer(serializers.ModelSerializer):
         # STORED column (projects_project.departments_involved), kept in sync
         # by the receivers in projects/signals.py — read as-is, no recompute.
         return obj.departments_involved or []
+
+    def get_requirement_documents(self, obj):
+        return [
+            {
+                'id': str(d.id),
+                'title': d.title,
+                'url': d.blob_url,
+                'file_name': (d.blob_url or '').rsplit('/', 1)[-1],
+                'uploaded_at': d.created_at.isoformat(),
+            }
+            for d in obj.documents.filter(doc_type='Requirement')
+        ]
 
 
 class ProjectDocumentSerializer(serializers.ModelSerializer):
@@ -172,15 +194,17 @@ class ExpenseSerializer(serializers.ModelSerializer):
 class BudgetSerializer(serializers.ModelSerializer):
     project_code = serializers.CharField(source='project.project_code', read_only=True)
     project_name = serializers.CharField(source='project.name', read_only=True)
+    # Project UUID so the Budget page's project cards can load a scope (item 3).
+    project_id = serializers.UUIDField(source='project.id', read_only=True)
     approved_by_name = serializers.CharField(source='approved_by.full_name', read_only=True, default=None)
     allocations = DepartmentAllocationSerializer(many=True, read_only=True)
     expenses = ExpenseSerializer(many=True, read_only=True)
 
     class Meta:
         model = Budget
-        fields = ['id', 'project_code', 'project_name', 'total_amount', 'contingency_amount',
-                  'spent_amount', 'currency', 'status', 'approved_by_name', 'approved_at',
-                  'allocations', 'expenses']
+        fields = ['id', 'project_code', 'project_name', 'project_id', 'total_amount',
+                  'contingency_amount', 'spent_amount', 'currency', 'status',
+                  'approved_by_name', 'approved_at', 'allocations', 'expenses']
 
 
 class ExtraFundsRequestSerializer(serializers.ModelSerializer):
@@ -359,12 +383,30 @@ class TaskCompletionReportSerializer(serializers.ModelSerializer):
 
     submitted_by_name = serializers.CharField(source='submitted_by.full_name', read_only=True, default=None)
     report_file = serializers.FileField(required=False, allow_null=True)
+    git_commit_url = serializers.CharField(
+        required=False, allow_blank=True, allow_null=True, default='',
+        max_length=500,
+    )
 
     class Meta:
         model = TaskCompletionReport
         fields = ['id', 'task', 'submitted_by', 'submitted_by_name',
-                  'git_commit_id', 'report_summary', 'report_file', 'submitted_at']
+                  'git_commit_id', 'git_commit_url', 'report_summary', 'report_file',
+                  'submitted_at']
         read_only_fields = ['id', 'task', 'submitted_by', 'submitted_by_name', 'submitted_at']
+
+    def validate_git_commit_url(self, value):
+        import re as _re
+        value = (value or '').strip()
+        if not value:
+            return ''
+        if len(value) > 500:
+            raise serializers.ValidationError('Git commit URL is limited to 500 characters.')
+        if not _re.match(r'^https?://\S+$', value):
+            raise serializers.ValidationError(
+                'Git commit URL must start with http:// or https:// (e.g. a GitHub/GitLab/Azure DevOps commit permalink).'
+            )
+        return value
 
     def validate_git_commit_id(self, value):
         value = (value or '').strip()

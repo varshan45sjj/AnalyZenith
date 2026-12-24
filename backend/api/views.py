@@ -5,6 +5,7 @@ POST /api/projects/ is Admin+Manager only, task writes are role-scoped, and
 every internal role receives a multi-project scope via /api/my-projects/.
 """
 from django.core.files.storage import default_storage
+from django.conf import settings
 from django.db.models import Q, Count, Sum
 from django.utils.text import get_valid_filename
 from rest_framework import mixins, status, viewsets
@@ -175,6 +176,12 @@ def user_profile(user):
         'department_code': user.department.code if user.department_id else None,
         'is_staff': user.is_staff,
         'permissions': user.role.permissions if user.role_id else {},
+        # Settings item 6: profile photo (null → initials fallback) + live status
+        'avatar_url': (
+            settings.MEDIA_URL + user.avatar_blob_path.lstrip('/')
+            if user.avatar_blob_path else None
+        ),
+        'availability': user.availability,
     }
 
 
@@ -242,6 +249,119 @@ class MeStatusView(APIView):
         request.user.availability = value
         request.user.save(update_fields=['availability'])
         return Response({'id': str(request.user.id), 'availability': request.user.availability})
+
+
+class MeSettingsView(APIView):
+    """GET/PATCH /api/accounts/me/settings/ — per-user preferences (item 6).
+
+    Quiet Hours window, Auto-DND-while-in-meeting and the role-based
+    notification event toggles (accounts_userpreferences). GET returns the
+    caller's role catalog with defaults merged in; PATCH persists only keys
+    inside that catalog plus the quiet-hours/DND/availability fields.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from accounts.prefs import prefs_payload
+        return Response(prefs_payload(request.user))
+
+    def patch(self, request):
+        from datetime import datetime as _dt
+
+        from accounts.models import UserPreferences
+        from accounts.prefs import ROLE_EVENTS, prefs_payload
+
+        user = request.user
+        prefs, _ = UserPreferences.objects.get_or_create(user=user)
+        data = request.data or {}
+        errors = {}
+
+        if 'quiet_hours_enabled' in data:
+            prefs.quiet_hours_enabled = bool(data['quiet_hours_enabled'])
+        if 'dnd_in_meeting' in data:
+            prefs.dnd_in_meeting = bool(data['dnd_in_meeting'])
+        for field in ('quiet_hours_start', 'quiet_hours_end'):
+            if field in data and data[field] not in (None, ''):
+                try:
+                    setattr(prefs, field, _dt.strptime(str(data[field]).strip(), '%H:%M').time())
+                except ValueError:
+                    errors[field] = ['Use the format HH:MM (e.g. 22:00).']
+        if 'event_preferences' in data and isinstance(data['event_preferences'], dict):
+            role = user.role.name if user.role_id else None
+            allowed = {k for k, _ in ROLE_EVENTS.get(role, [])}
+            merged = dict(prefs.event_preferences)
+            for key, value in data['event_preferences'].items():
+                if key in allowed:
+                    merged[key] = bool(value)
+            prefs.event_preferences = merged
+        if 'availability' in data:
+            value = data['availability']
+            if value not in dict(User.AVAILABILITY_CHOICES):
+                errors['availability'] = [
+                    f'Choose one of: {", ".join(v for v, _ in User.AVAILABILITY_CHOICES)}.'
+                ]
+            else:
+                user.availability = value
+                user.save(update_fields=['availability'])
+        if errors:
+            return Response(errors, status=status.HTTP_400_BAD_REQUEST)
+        prefs.save()
+        return Response(prefs_payload(user))
+
+
+class MeAvatarView(APIView):
+    """POST (multipart `avatar`) / DELETE /api/accounts/me/avatar/ — profile
+    photo (item 6). Bytes land in MEDIA_ROOT/avatars/; the previous file is
+    removed and `avatar_url` comes back so the SPA can refresh the top bar,
+    sidebar, Team Details and Comments immediately. DELETE → initials fallback.
+    """
+
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser]
+
+    ALLOWED_EXT = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg'}
+    MAX_BYTES = 2 * 1024 * 1024
+
+    def post(self, request):
+        import os as _os
+        import uuid as _uuid
+
+        upload = request.FILES.get('avatar')
+        if upload is None:
+            return Response({'avatar': ['Choose an image file.']}, status=status.HTTP_400_BAD_REQUEST)
+        ext = _os.path.splitext(upload.name)[1].lower()
+        if ext not in self.ALLOWED_EXT:
+            return Response({'avatar': ['Use a PNG, JPG, GIF, WEBP or SVG image.']},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if upload.size > self.MAX_BYTES:
+            return Response({'avatar': ['Images are limited to 2 MB.']},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        path = default_storage.save(f'avatars/{_uuid.uuid4().hex}{ext}', upload)
+        old = request.user.avatar_blob_path
+        request.user.avatar_blob_path = path
+        request.user.save(update_fields=['avatar_blob_path'])
+        if old:
+            try:
+                default_storage.delete(old.lstrip('/'))
+            except Exception:
+                pass
+        _audit(request.user, 'avatar_updated', 'accounts_user', str(request.user.id), {}, request)
+        return Response({'avatar_url': settings.MEDIA_URL + path,
+                         'user': user_profile(request.user)})
+
+    def delete(self, request):
+        old = request.user.avatar_blob_path
+        request.user.avatar_blob_path = None
+        request.user.save(update_fields=['avatar_blob_path'])
+        if old:
+            try:
+                default_storage.delete(old.lstrip('/'))
+            except Exception:
+                pass
+        _audit(request.user, 'avatar_removed', 'accounts_user', str(request.user.id), {}, request)
+        return Response({'avatar_url': None, 'user': user_profile(request.user)})
 
 
 class MePasswordView(APIView):
@@ -483,12 +603,25 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
 class ProjectViewSet(viewsets.ModelViewSet):
     """GET stays open for the demo; writes enforce CanWriteProjects
     (create/edit → Admin & Manager, delete → Admin) and reads are scoped to
-    the caller's multi-project matrix."""
+    the caller's multi-project matrix.
+
+    POST accepts JSON or multipart/form-data (item 5): multipart adds the
+    repeated `requirements_files` field (PDF/DOCX/TXT/…), stored under
+    MEDIA_ROOT and persisted as projects_projectdocument rows with
+    doc_type='Requirement' + projects_project.requirements_doc_blob.
+    """
 
     queryset = Project.objects.select_related('manager', 'client').prefetch_related(
         'project_departments__department', 'budgets')
     serializer_class = s.ProjectListSerializer
     permission_classes = [CanWriteProjects]
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    # Nested wizard fields arrive as JSON strings when posted multipart.
+    NESTED_JSON_FIELDS = ('department_ids', 'allocations', 'budget',
+                          'milestones', 'tasks')
+    REQUIREMENT_EXTS = {'.pdf', '.doc', '.docx', '.txt', '.rtf', '.md',
+                        '.csv', '.xls', '.xlsx', '.ppt', '.pptx', '.odt'}
 
     def get_serializer_class(self):
         if self.action == 'create':
@@ -507,12 +640,62 @@ class ProjectViewSet(viewsets.ModelViewSet):
         return qs
 
     def create(self, request, *args, **kwargs):
-        serializer = self.get_serializer(data=request.data)
+        import json as _json
+
+        data = request.data
+        if request.content_type and 'multipart' in request.content_type:
+            data = request.data.copy()  # QueryDict → mutable
+            for key in self.NESTED_JSON_FIELDS:
+                raw = data.get(key)
+                if isinstance(raw, str) and raw.strip()[:1] in ('[', '{'):
+                    try:
+                        parsed = _json.loads(raw)
+                    except ValueError:
+                        continue  # let the serializer raise its own 400
+                    if hasattr(data, 'setlist'):
+                        # QueryDict stores every key as a list: DRF's HTML
+                        # input path reads many=True fields via getlist(), so
+                        # the parsed list must become the list itself (not be
+                        # wrapped again by __setitem__).
+                        data.setlist(key, parsed if isinstance(parsed, list) else [parsed])
+                    else:
+                        data[key] = parsed
+
+        serializer = self.get_serializer(data=data)
         serializer.is_valid(raise_exception=True)
         project = serializer.save()
-        data = s.ProjectListSerializer(project, context=self.get_serializer_context()).data
+
+        # ── Requirement document attachments (item 5) ───────────────────────
+        req_files = request.FILES.getlist('requirements_files')
+        if not req_files:
+            req_files = request.FILES.getlist('requirements_doc')
+        saved_urls = []
+        for f in req_files:
+            ext = (f.name or '').rsplit('.', 1)
+            ext = f'.{ext[-1].lower()}' if len(ext) == 2 else ''
+            if ext not in self.REQUIREMENT_EXTS:
+                serializer.warnings.append(f'{f.name}: unsupported file type — skipped.')
+                continue
+            if f.size > 10 * 1024 * 1024:
+                serializer.warnings.append(f'{f.name}: larger than 10 MB — skipped.')
+                continue
+            path = default_storage.save(
+                f'project_requirements/{project.id}/{get_valid_filename(f.name)}', f)
+            ProjectDocument.objects.create(
+                project=project,
+                uploaded_by=request.user,
+                title=get_valid_filename(f.name)[:200],
+                doc_type=ProjectDocument.DocType.REQUIREMENT,
+                blob_url=f'/media/{path}',
+            )
+            saved_urls.append(f'/media/{path}')
+        if saved_urls:
+            project.requirements_doc_blob = ';'.join(saved_urls)[:500]
+            project.save(update_fields=['requirements_doc_blob'])
+
+        data_out = s.ProjectListSerializer(project, context=self.get_serializer_context()).data
         return Response(
-            {'project': data, 'warnings': serializer.warnings},
+            {'project': data_out, 'warnings': serializer.warnings},
             status=status.HTTP_201_CREATED,
         )
 
@@ -860,6 +1043,21 @@ class TaskViewSet(viewsets.ModelViewSet):
         if assignee:
             qs = qs.filter(assignee_id=assignee)
         return qs
+
+    def retrieve(self, request, *args, **kwargs):
+        """GET /api/tasks/<id>/ — task detail + latest completion report.
+
+        The report carries the commit SHA and the clickable `git_commit_url`
+        permalink (item 4b) so the Completion Report card can render the link
+        without a second round-trip.
+        """
+        response = super().retrieve(request, *args, **kwargs)
+        report = self.get_object().completion_reports.first()
+        response.data['completion_report'] = (
+            s.TaskCompletionReportSerializer(report, context=self.get_serializer_context()).data
+            if report else None
+        )
+        return response
 
     def perform_create(self, serializer):
         user = self.request.user if self.request.user.is_authenticated else None
@@ -1281,8 +1479,17 @@ class IncidentViewSet(viewsets.ReadOnlyModelViewSet):
 
 def notify(recipients, title, body, project=None, link_url='/notifications', category=None):
     """Create notifications_notification rows for each recipient (deduped,
-    skips the actor-less/anonymous case and self-notifications)."""
+    skips the actor-less/anonymous case and self-notifications).
+
+    Delivery is gated per recipient by accounts/prefs.py: Quiet Hours, the
+    Auto-DND-while-in-meeting flag and the role-based event toggles can
+    suppress a row (System category = critical, never quiet/DND-suppressed).
+    """
+    from accounts.prefs import should_notify
+
+    cat = category or Notification.Category.SYSTEM
     seen = set()
+    ids = []
     for recipient in recipients:
         if recipient is None:
             continue
@@ -1290,10 +1497,16 @@ def notify(recipients, title, body, project=None, link_url='/notifications', cat
         if rid is None or rid in seen:
             continue
         seen.add(rid)
+        ids.append(rid)
+    if not ids:
+        return
+    for user in User.objects.filter(id__in=ids).select_related('role'):
+        if not should_notify(user, title, cat):
+            continue
         Notification.objects.create(
-            recipient_id=rid,
+            recipient=user,
             project=project,
-            category=category or Notification.Category.SYSTEM,
+            category=cat,
             title=title,
             body=body,
             link_url=link_url,

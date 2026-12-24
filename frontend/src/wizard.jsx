@@ -1,17 +1,18 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   X, ChevronLeft, ChevronRight, CheckCircle2, FolderPlus, Users, Wallet,
-  ListChecks, Plus, Trash2, AlertTriangle, Loader2,
+  ListChecks, Plus, Trash2, AlertTriangle, Loader2, Paperclip,
 } from 'lucide-react';
 import { useApp } from './ui';
-import { getRequest, postRequest } from './api';
+import { getRequest, postRequest, uploadRequest } from './api';
 
 // =========================================================
 // Create New Project wizard — Admin & Manager only.
 // Step 1: basics (auto project_code on create)
 // Step 2: departments + resource allocations (combined >100% warning)
 // Step 3: optional budget / milestones / initial tasks (auto task_code)
-// POST /api/projects/ → { project, warnings[] }
+// POST /api/projects/ (multipart/form-data — item 5: the wizard always
+// sends FormData so requirement files can ride along) → { project, warnings[] }
 // =========================================================
 
 const STEPS = [
@@ -25,10 +26,13 @@ const PRIORITIES = ['Low', 'Medium', 'High', 'Critical'];
 const today = () => new Date().toISOString().slice(0, 10);
 const plusDays = (n) => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10);
 
+// Accepted requirement attachments (item 5) — mirrors the backend whitelist.
+const REQ_ACCEPT = '.pdf,.doc,.docx,.txt,.rtf,.md,.csv,.xls,.xlsx,.ppt,.pptx,.odt';
+
 const initBasics = () => ({
   name: '', description: '', objectives: '', methodology: 'Agile',
   client_id: '', manager_id: '',
-  start_date: today(), target_end_date: plusDays(90), requirements_doc_blob: '',
+  start_date: today(), target_end_date: plusDays(90),
 });
 
 const emptyAllocation = () => ({
@@ -51,6 +55,9 @@ export default function ProjectWizard() {
   const [loading, setLoading] = useState(false);
   const [fetching, setFetching] = useState(false);
   const [errors, setErrors] = useState([]);
+  // Item 5 — requirement files attached to the new project (multipart).
+  const [reqFiles, setReqFiles] = useState([]);
+  const [reqError, setReqError] = useState('');
 
   // ---- inline "+ Add New Client" (creates accounts_user + client profile) ----
   const emptyClient = () => ({ full_name: '', company_name: '', email: '', contact_phone: '', password: '' });
@@ -71,6 +78,8 @@ export default function ProjectWizard() {
     setMilestones([]);
     setTasks([]);
     setErrors([]);
+    setReqFiles([]);
+    setReqError('');
     setNewClientOpen(false);
     setNewClient(emptyClient());
     Promise.all([getRequest('/users/'), getRequest('/departments/')])
@@ -159,7 +168,6 @@ export default function ProjectWizard() {
       manager_id: basics.manager_id,
       start_date: basics.start_date,
       target_end_date: basics.target_end_date,
-      requirements_doc_blob: basics.requirements_doc_blob.trim(),
       department_ids: departmentIds,
       allocations: validAllocations.map((a) => ({
         user_id: a.user_id,
@@ -191,11 +199,43 @@ export default function ProjectWizard() {
     return payload;
   };
 
+  // ---- item 5: requirement file attachments (PDF/DOCX/TXT/…) --------------
+  const REQ_EXTS = REQ_ACCEPT.split(',');
+  const addReqFiles = (fileList) => {
+    const incoming = Array.from(fileList || []);
+    if (!incoming.length) return;
+    let bad = '';
+    const ok = [];
+    incoming.forEach((f) => {
+      const dot = (f.name || '').lastIndexOf('.');
+      const ext = dot > 0 ? f.name.slice(dot).toLowerCase() : '';
+      if (!REQ_EXTS.includes(ext)) { bad = `${f.name}: unsupported type — use PDF/DOCX/TXT….`; return; }
+      if (f.size > 10 * 1024 * 1024) { bad = `${f.name}: larger than 10 MB.`; return; }
+      ok.push(f);
+    });
+    setReqError(bad);
+    if (!ok.length) return;
+    setReqFiles((rows) => {
+      const seen = new Set(rows.map((r) => `${r.name}|${r.size}`));
+      return [...rows, ...ok.filter((f) => !seen.has(`${f.name}|${f.size}`))];
+    });
+  };
+  const removeReqFile = (idx) => setReqFiles((rows) => rows.filter((_, i) => i !== idx));
+
   const submit = async () => {
     setLoading(true);
     setErrors([]);
     try {
-      const res = await postRequest('/projects/', buildPayload());
+      // multipart/form-data (item 5): nested JSON fields are serialised to
+      // strings (the view decodes them), requirement files ride along as the
+      // repeated `requirements_files` field.
+      const fd = new FormData();
+      Object.entries(buildPayload()).forEach(([k, v]) => {
+        if (v === undefined || v === null) return;
+        fd.append(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
+      });
+      reqFiles.forEach((f) => fd.append('requirements_files', f));
+      const res = await uploadRequest('/projects/', fd);
       const code = res.project?.project_code || 'Project';
       const warnings = res.warnings || [];
       await refreshProjects();
@@ -371,13 +411,53 @@ export default function ProjectWizard() {
                   className={inputCls}
                 />
               </Field>
-              <Field label="Requirements Document" hint="Name/path of the attached spec (optional)">
-                <input
-                  type="text" placeholder="e.g., requirements-v2.pdf"
-                  value={basics.requirements_doc_blob} onChange={(e) => setBasicsField('requirements_doc_blob', e.target.value)}
-                  className={inputCls}
-                />
-              </Field>
+              {/* Item 5 — requirement document attachments */}
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-[#37353E]">
+                  Requirements File Attachment
+                  <span className="ml-1.5 text-[11px] font-normal text-[#44444E]">— optional</span>
+                </p>
+                <label
+                  className={`inline-flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold border border-dashed border-[#715A5A]/40 text-[#715A5A] hover:bg-[#715A5A]/5 cursor-pointer ${
+                    loading ? 'opacity-60 pointer-events-none' : ''
+                  }`}
+                >
+                  <Paperclip className="w-3.5 h-3.5" />
+                  Attach requirement file{reqFiles.length ? 's' : ''}
+                  <input
+                    type="file" multiple accept={REQ_ACCEPT} className="hidden"
+                    disabled={loading}
+                    onChange={(e) => { addReqFiles(e.target.files); e.target.value = ''; }}
+                  />
+                </label>
+                <p className="text-[11px] text-[#44444E]">
+                  PDF, DOC/DOCX, TXT and other office docs · max 10 MB each · downloaded from Project Details.
+                </p>
+                {reqError && (
+                  <p className="text-[11px] font-semibold text-rose-600">{reqError}</p>
+                )}
+                {reqFiles.length > 0 && (
+                  <ul className="space-y-1.5">
+                    {reqFiles.map((f, i) => (
+                      <li key={`${f.name}|${f.size}`} className="flex items-center justify-between gap-2 text-xs border border-[#37353E]/12 rounded-xl px-3 py-2">
+                        <span className="min-w-0 flex-1">
+                          <span className="block font-semibold text-[#37353E] truncate">{f.name}</span>
+                          <span className="text-[10px] text-[#44444E]">
+                            {Math.max(1, Math.round(f.size / 1024))} KB
+                          </span>
+                        </span>
+                        <button
+                          type="button" onClick={() => removeReqFile(i)} disabled={loading}
+                          className="text-[#44444E]/60 hover:text-rose-600 shrink-0"
+                          title={`Remove ${f.name}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             </div>
           )}
 

@@ -6,6 +6,7 @@ import {
 import { useApp } from '../ui';
 import { accessLevel, adminTabs, accessTone, ACCESS_MATRIX, MODULE_LABELS } from '../access';
 import { getRequest, postRequest, patchRequest, deleteRequest, ApiError } from '../api';
+import { useLiveSync } from '../realtime';
 
 const TABS = [
   { id: 'user-access', label: 'User Access', icon: ShieldCheck },
@@ -36,9 +37,9 @@ export default function AdminModules({ initialTab }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [role]);
 
-  // Load whichever endpoints the visible tabs need
-  useEffect(() => {
-    let alive = true;
+  // Endpoints the visible tabs need (shared by the initial load and the
+  // silent real-time refetch below).
+  const needFor = () => {
     const need = [];
     if (allowedTabs.includes('user-access')) {
       need.push(['accessUsers', '/admin/users/'], ['roleDefs', '/roles/'], ['adminRoles', '/admin/roles/']);
@@ -47,6 +48,13 @@ export default function AdminModules({ initialTab }) {
     if (allowedTabs.includes('roles')) need.push(['roles', '/roles/']);
     if (allowedTabs.includes('departments')) need.push(['departments', '/departments/']);
     if (allowedTabs.includes('audit')) need.push(['audit', '/audit-logs/']);
+    return need;
+  };
+
+  // Load whichever endpoints the visible tabs need
+  useEffect(() => {
+    let alive = true;
+    const need = needFor();
     if (!need.length) { setState('ready'); return; }
 
     setState('loading');
@@ -65,6 +73,20 @@ export default function AdminModules({ initialTab }) {
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [role]);
+
+  // Real-time (item 7): user / role / department changes made elsewhere are
+  // merged in silently — no spinner, no tab reset.
+  useLiveSync(['user', 'role', 'department'], () => {
+    const need = needFor();
+    if (!need.length) return;
+    Promise.all(need.map(([, p]) => getRequest(p)))
+      .then((results) => setData((d) => {
+        const next = { ...d };
+        need.forEach(([key], i) => { next[key] = results[i]; });
+        return next;
+      }))
+      .catch(() => { /* keep the last snapshot */ });
+  });
 
   const designations = useMemo(() => {
     const list = data.users || [];

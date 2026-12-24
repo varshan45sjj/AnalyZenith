@@ -102,11 +102,13 @@ class User(AbstractBaseUser, PermissionsMixin):
     )
     is_active = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False)
-    # Team roster availability — set by Admin/Manager from Team Details.
+    # Team roster availability — set by Admin/Manager from Team Details, or
+    # self-service from Settings (live status switcher, item 6).
     AVAILABILITY_CHOICES = [
         ('Available', 'Available'),
         ('Busy', 'Busy'),
         ('On Leave', 'On Leave'),
+        ('In Meeting', 'In Meeting'),
     ]
     availability = models.CharField(
         max_length=20,
@@ -247,3 +249,30 @@ class ClientProfile(models.Model):
 
     def __str__(self):
         return f'{self.company_name} ({self.user_id})'
+
+
+class UserPreferences(models.Model):
+    """Per-user settings — accounts_userpreferences, 1:1 with accounts_user.
+
+    Holds the Quiet Hours window, the Auto-DND-while-in-meeting flag and the
+    role-based notification event toggles (`event_preferences` JSON: keys are
+    the caller's role event ids, `False` suppresses that notification type).
+    """
+
+    user = models.OneToOneField(
+        User,
+        on_delete=models.CASCADE,
+        related_name='preferences',
+    )
+    quiet_hours_enabled = models.BooleanField(default=False)
+    quiet_hours_start = models.TimeField(null=True, blank=True)  # default 22:00
+    quiet_hours_end = models.TimeField(null=True, blank=True)    # default 07:00
+    dnd_in_meeting = models.BooleanField(default=True)
+    event_preferences = models.JSONField(default=dict, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'accounts_userpreferences'
+
+    def __str__(self):
+        return f'Preferences <{self.user_id}>'

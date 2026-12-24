@@ -1,6 +1,6 @@
 import { createContext, useContext, useRef, useState, useCallback, useEffect } from 'react';
 import { CheckCircle2 } from 'lucide-react';
-import { getStoredUser, storeSession, clearSession, loginRequest, logoutRequest, meRequest, myProjectsRequest } from './api';
+import { getStoredUser, storeSession, clearSession, patchStoredUser, loginRequest, logoutRequest, meRequest, myProjectsRequest } from './api';
 
 // =========================================================
 // App-wide context: auth (user/role), navigation, toast,
@@ -120,6 +120,14 @@ export function AppProvider({ children }) {
     timer.current = setTimeout(() => setToast(null), 2400);
   }, []);
 
+  // Merge fields into the signed-in user (avatar_url, availability, …) —
+  // used by Settings so the top bar/sidebar refresh without a reload.
+  const updateUser = useCallback((patch) => {
+    const next = patchStoredUser(patch);
+    if (next) setUser(next);
+    else setUser((u) => (u ? { ...u, ...patch } : u));
+  }, []);
+
   // navigate('task') · navigate('team', employeeId) ·
   // navigate({ page: 'admin', id: 'user-access' }) · navigate('/budget')
   const navigate = useCallback((target, id) => {
@@ -159,6 +167,7 @@ export function AppProvider({ children }) {
     <AppCtx.Provider
       value={{
         page, setPage, detail, navigate, role, user, login, logout, authReady, showToast,
+        updateUser,
         myProjects, activeProjectId, setActiveProject, activeProject,
         workload, refreshProjects,
         projectWizardOpen, openProjectWizard, closeProjectWizard,

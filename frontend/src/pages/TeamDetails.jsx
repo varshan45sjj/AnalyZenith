@@ -1,19 +1,26 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Search, Copy, Users, AlertTriangle, Loader2, ChevronLeft, CalendarCheck2, LogIn, LogOut, ListTodo } from 'lucide-react';
+import { Search, Copy, Users, AlertTriangle, Loader2, ChevronLeft, CalendarCheck2, LogIn, LogOut, ListTodo, ChevronDown, X } from 'lucide-react';
 import { useApp, ProgressBar, copyText } from '../ui';
 import { workloadLabel } from '../data';
 import { canManageTeam, accessLevel, accessTone } from '../access';
 import { getRequest, postRequest, patchRequest, ApiError } from '../api';
+import { useLiveSync } from '../realtime';
+import Avatar from '../Avatar';
 
-const AVAIL_PILLS = ['All', 'Available', 'Busy', 'On Leave'];
+const AVAIL_PILLS = ['All', 'Available', 'Busy', 'On Leave', 'In Meeting'];
 const AVAIL_TONE = {
   Available: 'text-emerald-600 bg-emerald-50 border-emerald-200',
   Busy: 'text-amber-600 bg-amber-50 border-amber-200',
   'On Leave': 'text-rose-600 bg-rose-50 border-rose-200',
+  'In Meeting': 'text-violet-600 bg-violet-50 border-violet-200',
 };
-
-const initials = (name = '') =>
-  name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?';
+// Live-status dot colours for the project member chips (item 3 / item 6).
+const AVAIL_DOT = {
+  Available: 'bg-emerald-500',
+  Busy: 'bg-amber-500',
+  'On Leave': 'bg-rose-500',
+  'In Meeting': 'bg-violet-500',
+};
 
 export default function TeamDetails({ employeeId }) {
   // Deep link /team/:employeeId — full profile instead of the roster.
@@ -66,6 +73,76 @@ function TeamRoster() {
       .finally(() => { if (alive) setLoadingAllocs(false); });
     return () => { alive = false; };
   }, [activeProject?.id]);
+
+  // ---- item 3: project cards (assigned members only, no Clients) ---------
+  // Unscoped copies so the card strip stays complete while a single project
+  // is selected in the Project Switcher. Members come from allocations
+  // (assignment truth) joined with the roster for role/availability/avatar.
+  const [cardData, setCardData] = useState({ projects: [], allocs: [], roster: [] });
+  const loadCards = () => {
+    const pick = (x) => (Array.isArray(x) ? x : x.results || []);
+    Promise.all([
+      getRequest('/projects/').catch(() => []),
+      getRequest('/allocations/').catch(() => []),
+      getRequest('/team/').catch(() => []),
+    ])
+      .then(([p, a, r]) => setCardData({ projects: pick(p), allocs: pick(a), roster: pick(r) }))
+      .catch(() => { /* keep the last strip */ });
+  };
+  useEffect(() => { loadCards(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---- expanded "Overall Task Management & Progress View" (item 3) -------
+  const [expandedId, setExpandedId] = useState(null);
+  const [expandedTasks, setExpandedTasks] = useState([]);
+  const [loadingExpanded, setLoadingExpanded] = useState(false);
+
+  const loadExpandedTasks = (pid) => {
+    if (!pid) return;
+    setLoadingExpanded(true);
+    getRequest(`/tasks/?project=${pid}`)
+      .then((t) => setExpandedTasks(Array.isArray(t) ? t : t.results || []))
+      .catch(() => setExpandedTasks([]))
+      .finally(() => setLoadingExpanded(false));
+  };
+
+  const toggleProject = (pid) => {
+    if (expandedId === pid) {
+      setExpandedId(null);
+      setExpandedTasks([]);
+      return;
+    }
+    setExpandedId(pid);
+    setExpandedTasks([]);
+    loadExpandedTasks(pid);
+  };
+
+  // Real-time (item 7): roster/allocations/task changes refresh the cards
+  // (and the open progress view) silently.
+  useLiveSync(['user', 'allocation', 'project', 'task', 'attendance'], () => {
+    loadCards();
+    if (expandedId) loadExpandedTasks(expandedId);
+  });
+
+  // Assigned members per project → [{uid, info, user}] (Clients never appear:
+  // allocations only ever hold internal accounts and /team/ excludes Clients).
+  const membersByProject = useMemo(() => {
+    const byProject = new Map();
+    cardData.allocs.forEach((a) => {
+      if (!a.project_id || !a.user_id) return;
+      if (!byProject.has(a.project_id)) byProject.set(a.project_id, new Map());
+      const row = byProject.get(a.project_id);
+      const cur = row.get(a.user_id) || { workload: 0, project_role: a.project_role };
+      cur.workload += Number(a.workload_pct || 0);
+      if (a.project_role) cur.project_role = a.project_role;
+      row.set(a.user_id, cur);
+    });
+    return byProject;
+  }, [cardData.allocs]);
+
+  const rosterById = useMemo(
+    () => new Map(cardData.roster.filter((u) => u.role_name !== 'Client').map((u) => [u.id, u])),
+    [cardData.roster],
+  );
 
   // Workload is derived from real allocations, summed per person.
   const workloadByName = useMemo(() => {
@@ -164,6 +241,260 @@ function TeamRoster() {
 
   return (
     <div className="space-y-5">
+      {/* Item 3 — project cards: assigned members only (no Clients); click a
+          card to expand the Overall Task Management & Progress View. */}
+      {cardData.projects.length > 0 && (
+        <section className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#44444E]">
+              Project teams
+              <span className="ml-2 font-semibold normal-case tracking-normal text-[#44444E]/70">
+                {expandedId
+                  ? '· click the card again (or ×) to collapse'
+                  : '· click a card to open the overall progress view'}
+              </span>
+            </h3>
+            {activeProject && (
+              <button
+                type="button"
+                onClick={() => setActiveProject('all')}
+                title="Show every project team in your scope"
+                className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-[#37353E] text-white hover:bg-[#2C2A33]"
+              >
+                ← All projects
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {cardData.projects.map((p) => {
+              const mem = membersByProject.get(p.id) || new Map();
+              const rows = [...mem.entries()]
+                .map(([uid, info]) => ({ uid, info, user: rosterById.get(uid) }))
+                .filter((x) => x.user);
+              const isOpen = expandedId === p.id;
+              return (
+                <article
+                  key={p.id}
+                  onClick={() => toggleProject(p.id)}
+                  title={`Overall Task Management & Progress — ${p.name}`}
+                  className={`cursor-pointer bg-white rounded-2xl border p-4 shadow-sm transition-all ${
+                    isOpen
+                      ? 'border-[#715A5A] ring-2 ring-[#715A5A]/25'
+                      : 'border-[#37353E]/15 hover:border-[#715A5A]/50 hover:shadow-md'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="text-sm font-bold text-[#37353E] truncate">{p.name}</p>
+                    <span className="font-mono text-[10px] font-bold bg-[#D3DAD9] text-[#37353E] px-1.5 py-0.5 rounded shrink-0">
+                      {p.project_code}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 flex items-center justify-between gap-2">
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#715A5A]/10 text-[#715A5A]">
+                      {p.status}
+                    </span>
+                    <span className="text-[10px] font-semibold text-[#44444E]">
+                      {Math.round(Number(p.completion_percentage) || 0)}% complete
+                    </span>
+                  </div>
+
+                  <div className="mt-3 max-h-36 overflow-y-auto space-y-1.5 pr-1">
+                    {rows.length ? (
+                      rows.map(({ uid, info, user }) => (
+                        <div key={uid} className="flex items-center gap-2 p-1.5 rounded-lg bg-[#D3DAD9]/20">
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); navigate('team', uid); }}
+                            title={`Open ${user.full_name}'s profile`}
+                            className="shrink-0"
+                          >
+                            <Avatar user={user} size={26} className="hover:ring-2 hover:ring-[#715A5A]/40" />
+                          </button>
+                          <div className="min-w-0 flex-1">
+                            <button
+                              type="button"
+                              onClick={(e) => { e.stopPropagation(); navigate('team', uid); }}
+                              className="block text-left text-[11px] font-bold text-[#37353E] truncate hover:text-[#715A5A] hover:underline"
+                            >
+                              {user.full_name}
+                            </button>
+                            <p className="text-[10px] text-[#44444E] truncate">
+                              {info.project_role || user.role_name}
+                            </p>
+                          </div>
+                          <span
+                            title={`Live status: ${user.availability || 'Unknown'}`}
+                            className={`w-2 h-2 rounded-full shrink-0 ${AVAIL_DOT[user.availability] || 'bg-slate-400'}`}
+                          />
+                        </div>
+                      ))
+                    ) : (
+                      <p className="text-[11px] text-[#44444E]">No members assigned yet.</p>
+                    )}
+                  </div>
+
+                  <div className="mt-3 pt-2.5 border-t border-[#D3DAD9]/70 flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-[#44444E]">
+                      {rows.length} member{rows.length === 1 ? '' : 's'}
+                    </span>
+                    <span className="font-bold text-[#715A5A] inline-flex items-center gap-1">
+                      Overall progress
+                      <ChevronDown className={`w-3.5 h-3.5 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
+                    </span>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Expanded Overall Task Management & Progress View (item 3) */}
+      {expandedId && (() => {
+        const project = cardData.projects.find((x) => x.id === expandedId);
+        if (!project) return null;
+        const mem = membersByProject.get(expandedId) || new Map();
+        const rows = [...mem.entries()]
+          .map(([uid, info]) => ({ uid, info, user: rosterById.get(uid) }))
+          .filter((x) => x.user);
+        const total = expandedTasks.length;
+        const done = expandedTasks.filter((t) => t.status === 'Completed').length;
+        const pending = total - done;
+        const pct = total ? Math.round((done / total) * 100) : 0;
+        const maxWork = Math.max(1, ...rows.map((r) => r.info.workload));
+        return (
+          <section className="bg-white rounded-2xl border border-[#715A5A]/40 shadow-sm p-5 space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-[#37353E]">
+                  Overall Task Management &amp; Progress View
+                </h3>
+                <p className="text-[11px] text-[#44444E] truncate">
+                  {project.name} · <span className="font-mono">{project.project_code}</span> · {project.status}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => toggleProject(expandedId)}
+                title="Collapse"
+                className="p-1.5 rounded-lg hover:bg-[#D3DAD9]/50 text-[#44444E] shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              {[
+                ['Total tasks', loadingExpanded ? '—' : total, 'text-[#37353E]'],
+                ['Completed', loadingExpanded ? '—' : done, 'text-emerald-600'],
+                ['Pending', loadingExpanded ? '—' : pending, 'text-amber-600'],
+                ['Completion', loadingExpanded ? '—' : `${pct}%`, 'text-[#715A5A]'],
+              ].map(([label, value, cls]) => (
+                <div key={label} className="rounded-xl border border-[#37353E]/12 bg-[#D3DAD9]/15 p-3">
+                  <p className="text-[10px] font-semibold text-[#44444E]">{label}</p>
+                  <p className={`text-lg font-bold mt-0.5 ${cls}`}>{value}</p>
+                </div>
+              ))}
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex justify-between text-[11px]">
+                <span className="font-semibold text-[#44444E]">Completion</span>
+                <strong className="text-[#37353E]">{pct}%</strong>
+              </div>
+              <ProgressBar pct={pct} color={pct >= 100 ? '#10b981' : '#715A5A'} h="h-2" />
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              <div className="space-y-2">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#44444E]">
+                  Workload distribution
+                </p>
+                {rows.length ? (
+                  rows.map(({ uid, info, user }) => (
+                    <div key={uid} className="flex items-center gap-2.5 p-2 rounded-xl border border-[#37353E]/10 bg-[#D3DAD9]/15">
+                      <button
+                        type="button"
+                        onClick={() => navigate('team', uid)}
+                        title={`Open ${user.full_name}'s profile`}
+                        className="shrink-0"
+                      >
+                        <Avatar user={user} size={26} className="hover:ring-2 hover:ring-[#715A5A]/40" />
+                      </button>
+                      <div className="min-w-0 flex-1">
+                        <button
+                          type="button"
+                          onClick={() => navigate('team', uid)}
+                          className="block text-left text-[11px] font-bold text-[#37353E] truncate hover:text-[#715A5A] hover:underline"
+                        >
+                          {user.full_name}
+                        </button>
+                        <p className="text-[10px] text-[#44444E] truncate">
+                          {info.project_role || user.role_name}
+                        </p>
+                      </div>
+                      <div className="w-28 shrink-0">
+                        <div className="flex justify-between text-[10px] mb-0.5">
+                          <span className="text-[#44444E]">Load</span>
+                          <strong className={info.workload > 100 ? 'text-rose-600' : 'text-[#37353E]'}>
+                            {info.workload}%
+                          </strong>
+                        </div>
+                        <ProgressBar
+                          pct={Math.min(100, (info.workload / maxWork) * 100)}
+                          color={info.workload > 100 ? '#e11d48' : '#715A5A'}
+                          h="h-1.5"
+                        />
+                      </div>
+                    </div>
+                  ))
+                ) : (
+                  <p className="text-[11px] text-[#44444E]">
+                    No allocations recorded for this project.
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#44444E]">
+                  Tasks ({expandedTasks.length})
+                </p>
+                {loadingExpanded ? (
+                  <p className="flex items-center gap-2 text-xs text-[#44444E]">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#715A5A]" /> Loading tasks…
+                  </p>
+                ) : expandedTasks.length ? (
+                  <ul className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
+                    {expandedTasks.map((t) => (
+                      <li key={t.id}>
+                        <button
+                          type="button"
+                          onClick={() => navigate('task', t.id)}
+                          title={`Open ${t.task_code}`}
+                          className="w-full flex items-center justify-between gap-2 p-2.5 rounded-xl border border-[#37353E]/12 hover:border-[#715A5A]/40 hover:bg-[#715A5A]/5 text-left"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-bold text-[#37353E] truncate">{t.title}</p>
+                            <p className="text-[10px] text-[#44444E] font-mono truncate">
+                              {t.task_code}{t.assignee_name ? ` · ${t.assignee_name}` : ''}
+                            </p>
+                          </div>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0 ${TASK_TONE[t.status] || 'bg-slate-100 text-slate-600 border-slate-200'}`}>
+                            {t.status}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-[11px] text-[#44444E]">No tasks in this project yet.</p>
+                )}
+              </div>
+            </div>
+          </section>
+        );
+      })()}
+
       {/* KPI cards — derived from the live roster */}
       <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
         {[
@@ -207,7 +538,7 @@ function TeamRoster() {
               title="My availability (PATCH /api/accounts/me/status/)"
               className={`rounded-full border px-3 py-1.5 text-xs font-bold bg-white text-[#37353E] ${AVAIL_TONE[myAvail] || 'border-[#37353E]/15'}`}
             >
-              <option>Available</option><option>Busy</option><option>On Leave</option>
+              <option>Available</option><option>Busy</option><option>On Leave</option><option>In Meeting</option>
             </select>
             <button
               type="button"
@@ -390,9 +721,9 @@ function TeamRoster() {
                           type="button"
                           onClick={() => navigate('team', m.id)}
                           title={`Open ${m.full_name}'s profile`}
-                          className="w-10 h-10 rounded-full bg-[#37353E] text-white text-xs font-bold flex items-center justify-center shrink-0 hover:bg-[#715A5A] transition-colors"
+                          className="shrink-0 rounded-full hover:ring-2 hover:ring-[#715A5A]/40 transition-all"
                         >
-                          {initials(m.full_name)}
+                          <Avatar user={m} size={40} />
                         </button>
                         <div className="min-w-0">
                           <button
@@ -415,7 +746,7 @@ function TeamRoster() {
                         title={canManage ? 'Change availability (saved to the server)' : `${level} access — view only`}
                         className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold bg-white text-[#37353E] disabled:cursor-not-allowed disabled:opacity-70 ${AVAIL_TONE[m.availability] || 'border-[#37353E]/15'}`}
                       >
-                        <option>Available</option><option>Busy</option><option>On Leave</option>
+                        <option>Available</option><option>Busy</option><option>On Leave</option><option>In Meeting</option>
                       </select>
                     </div>
 
@@ -513,7 +844,7 @@ function TeamRoster() {
                             title={canManage ? 'Change availability (saved to the server)' : `${level} access — view only`}
                             className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold bg-white text-[#37353E] disabled:cursor-not-allowed disabled:opacity-70 ${AVAIL_TONE[m.availability] || 'border-[#37353E]/15'}`}
                           >
-                            <option>Available</option><option>Busy</option><option>On Leave</option>
+                            <option>Available</option><option>Busy</option><option>On Leave</option><option>In Meeting</option>
                           </select>
                         </td>
                         <td className="py-3 px-3 font-bold text-[#715A5A]">
@@ -635,9 +966,7 @@ function EmployeeProfile({ employeeId }) {
       {/* Identity */}
       <section className="bg-white rounded-2xl border border-[#37353E]/15 shadow-sm p-5 flex flex-wrap items-start justify-between gap-4">
         <div className="flex items-center gap-4 min-w-0">
-          <div className="w-14 h-14 rounded-full bg-[#37353E] text-white text-base font-bold flex items-center justify-center shrink-0">
-            {initials(emp.full_name)}
-          </div>
+          <Avatar user={emp} size={56} className="ring-2 ring-[#D3DAD9]" />
           <div className="min-w-0">
             <h2 className="text-lg font-bold text-[#37353E] truncate">{emp.full_name}</h2>
             <p className="text-xs text-[#44444E]">{emp.designation || 'No designation'}</p>

@@ -19,6 +19,10 @@ export const PAGE_TITLES = {
   settings: 'Settings',
 };
 
+// Pages that stay global: no Project Scope switcher, no scope chip and no
+// project segment in the breadcrumb (Dashboard, Admin, Settings, Notifications).
+export const GLOBAL_PAGES = ['dashboard', 'admin', 'settings', 'notifications'];
+
 export const ROLES = ['Manager', 'Admin', 'Department Head', 'Employee', 'Client'];
 
 export const NAV_ITEMS = [

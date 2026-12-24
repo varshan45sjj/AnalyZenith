@@ -126,8 +126,8 @@ export default function Dashboard() {
           <div>
             <p className="font-bold">Combined workload: {workload.total}% — over the 100% limit</p>
             <p className="text-[11px] mt-0.5">
-              You are allocated across multiple projects above capacity. Use the Project Switcher to review your scope,
-              or ask a Manager to rebalance allocations.
+              You are allocated across multiple projects above capacity. Open a project to review its allocations,
+              or ask a Manager to rebalance.
             </p>
           </div>
         </div>

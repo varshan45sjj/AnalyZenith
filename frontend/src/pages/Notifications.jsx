@@ -3,7 +3,7 @@ import { Search, SlidersHorizontal } from 'lucide-react';
 import { useApp } from '../ui';
 
 export default function Notifications({ notifs, onToggleRead, onMarkAll, onOpenTarget, openPrefs }) {
-  const { role, activeProject } = useApp();
+  const { role } = useApp();
   const [status, setStatus] = useState('All');
   const [cat, setCat] = useState('All');
   const [query, setQuery] = useState('');
@@ -25,16 +25,9 @@ export default function Notifications({ notifs, onToggleRead, onMarkAll, onOpenT
         <div>
           <h2 className="text-lg font-bold text-[#37353E] flex items-center gap-2">
             {role} Notifications Center
-            {activeProject && (
-              <span className="font-mono text-[11px] font-bold bg-[#715A5A] text-white px-2 py-0.5 rounded-md">
-                {activeProject.project_code}
-              </span>
-            )}
           </h2>
           <p className="text-xs text-[#44444E]">
-            {activeProject
-              ? `Project-scope alerts for ${activeProject.name} — switch scope in the top bar.`
-              : 'Role-filtered alerts with direct links to projects, tasks, and budgets.'}
+            Role-filtered alerts with direct links to projects, tasks, and budgets.
           </p>
         </div>
         <div className="flex items-center gap-2">

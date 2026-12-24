@@ -120,7 +120,13 @@ RBAC on `POST/DELETE /api/allocations/`.
 - `ACCESS_MATRIX[module][role]` → access level string (`Full`, `View`, `No`, `Own Account`, …).
 - The **route guard** in `App.jsx` checks `hasAccess(page, role)` on every navigation and
   redirects to Dashboard when the level is `No`.
-- The **TopBar chip** shows `Access: <level>` for the current page.
+- The **TopBar chip** shows `Access: <level>` for the current page; the ribbon below it
+  is `Name · Role / Module / Access: <level>` only — there is **no `Scope:` chip**
+  anywhere (scope is conveyed solely by the switcher itself).
+- The **Project Scope switcher** renders only on project-facing pages (Project, Task,
+  Team, Budget, Reports). Dashboard, Admin Modules, Settings and Notifications are
+  global pages with no selector (`GLOBAL_PAGES` in `data.js`).
+- The TopBar shows the static page title — there is no breadcrumb bar.
 - The **sidebar** hides/locks items per role (e.g. Client never sees Admin).
 - `settings` is `Own Account` for **every** role — the Settings page is available to all.
 - `adminTabs(role)` filters the tabs inside Admin Modules (e.g. non-admins only see

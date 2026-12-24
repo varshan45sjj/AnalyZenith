@@ -17,7 +17,7 @@ import Settings from './pages/Settings';
 import ProjectWizard from './wizard';
 
 function Workspace() {
-  const { page, detail, navigate, role, user, showToast, activeProject, workload } = useApp();
+  const { page, detail, navigate, role, user, showToast, workload } = useApp();
 
   // Sidebar (mobile drawer open / desktop collapsed)
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -147,11 +147,6 @@ function Workspace() {
             <span className="px-2 py-0.5 rounded-md border border-[#37353E]/15 bg-white font-bold text-[#37353E]">
               Access: {level}
             </span>
-            {activeProject && (
-              <span className="px-2 py-0.5 rounded-md border border-[#715A5A]/30 bg-[#715A5A]/8 font-mono font-bold text-[#715A5A]">
-                Scope: {activeProject.project_code}
-              </span>
-            )}
             {workload.warning && (
               <span
                 title="Combined workload across all your projects exceeds 100%"

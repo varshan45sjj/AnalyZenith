@@ -5,7 +5,7 @@ import {
   X, ShieldCheck, Lock, Check, Settings as SettingsIcon,
 } from 'lucide-react';
 import { useApp } from './ui';
-import { PAGE_TITLES, NAV_ITEMS, fmtINR } from './data';
+import { PAGE_TITLES, NAV_ITEMS, fmtINR, GLOBAL_PAGES } from './data';
 import { accessLevel, hasAccess } from './access';
 import { getRequest, postRequest, ApiError } from './api';
 
@@ -65,9 +65,13 @@ export function TopBar({ onToggleSidebar, unread }) {
           </button>
           <span className="text-white/25 hidden sm:inline">/</span>
           <h1 className="text-sm sm:text-base font-semibold text-white/95 truncate">{PAGE_TITLES[page]}</h1>
-          <div className="hidden md:block ml-2">
-            <ProjectSwitcher />
-          </div>
+          {/* Project Scope switcher — project-facing pages only; global pages
+              (Dashboard / Admin / Settings / Notifications) stay clean */}
+          {!GLOBAL_PAGES.includes(page) && (
+            <div className="hidden md:block ml-2">
+              <ProjectSwitcher />
+            </div>
+          )}
         </div>
 
         {/* Right: role badge + bell + profile */}
